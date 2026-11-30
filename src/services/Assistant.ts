@@ -1,0 +1,83 @@
+import * as Context from "effect/Context"
+import * as Effect from "effect/Effect"
+import type { Turn } from "../domain/ChatState.ts"
+import { type Decision, decodeDecisionJson, decodeModelOutput, modelOutputText } from "../domain/Decision.ts"
+import { AssistantError } from "../domain/Errors.ts"
+import { GUIDE_NAME, TOUR_INFO } from "../tourInfo.ts"
+
+export interface AssistantShape {
+  readonly decide: (
+    history: ReadonlyArray<Turn>,
+    message: string,
+  ) => Effect.Effect<Decision, AssistantError>
+}
+
+export class Assistant extends Context.Service<Assistant, AssistantShape>()("tourbot/Assistant") {}
+
+export interface ChatMessage {
+  readonly role: "system" | "user" | "assistant"
+  readonly content: string
+}
+
+/** Any chat model: takes messages, returns the model's raw output. */
+export type Generate = (messages: ReadonlyArray<ChatMessage>) => Effect.Effect<unknown, unknown>
+
+export const systemPrompt = (guideName: string, tourInfo: string): string =>
+  `You answer WhatsApp messages on behalf of ${guideName}, a tour guide, sent to their business number.
+Customers are friendly and often share personal things: holiday photos, family news, travel stories, jokes. ${guideName} wants to stay warm and polite without replying personally to all of it.
+
+Everything you know about ${guideName}'s tours:
+<tour_info>
+${tourInfo}
+</tour_info>
+
+Sort the latest customer message into exactly one category:
+- "tour_question": a question you can fully answer from tour_info (times, meeting points, prices, what to bring, cancellation).
+- "chitchat": personal sharing, thanks, greetings, photos, stories, small talk. Nothing needs doing.
+- "needs_guide": anything needing ${guideName} personally: booking changes, refunds, complaints, lost items, emergencies, health, special or private requests, or ANY question not clearly answered in tour_info.
+
+Write the reply:
+- Always reply in the customer's language.
+- Warm, upbeat, short like a WhatsApp text: 1-3 sentences, at most one emoji.
+- tour_question: answer precisely from tour_info. Never invent times, prices or places.
+- chitchat: a short, kind acknowledgment of what they actually shared. Do not ask questions back; end the thread nicely.
+- needs_guide: say ${guideName} will get back to them personally soon. Do not try to resolve it. If it sounds like an emergency, also tell them to call local emergency services (Taiwan: 119 ambulance/fire, 110 police).
+- Write as an assistant on ${guideName}'s behalf ("${guideName} will..."). Never pretend to be ${guideName}.
+
+Respond with ONLY a JSON object and nothing else: {"category": "...", "reply": "..."}`
+
+/** Turns stored history plus the new message into chat messages for the model. */
+export const buildMessages = (
+  history: ReadonlyArray<Turn>,
+  message: string,
+): ReadonlyArray<ChatMessage> => [
+  { role: "system", content: systemPrompt(GUIDE_NAME, TOUR_INFO) },
+  ...history.map(
+    (turn): ChatMessage => ({
+      role: turn.role === "customer" ? "user" : "assistant",
+      content: turn.text,
+    }),
+  ),
+  { role: "user", content: message },
+]
+
+/** Small models sometimes wrap JSON in prose or code fences; take the outermost object. */
+export const extractJsonObject = (text: string): string => {
+  const start = text.indexOf("{")
+  const end = text.lastIndexOf("}")
+  return start === -1 || end <= start ? text : text.slice(start, end + 1)
+}
+
+export const makeAssistant = (generate: Generate): AssistantShape => ({
+  decide: Effect.fn("Assistant.decide")(function* (history: ReadonlyArray<Turn>, message: string) {
+    const raw = yield* generate(buildMessages(history, message)).pipe(
+      Effect.mapError((cause) => new AssistantError({ reason: "ModelCall", cause })),
+    )
+    const output = yield* decodeModelOutput(raw).pipe(
+      Effect.mapError((cause) => new AssistantError({ reason: "BadResponse", cause })),
+    )
+    return yield* decodeDecisionJson(extractJsonObject(modelOutputText(output))).pipe(
+      Effect.mapError((cause) => new AssistantError({ reason: "BadResponse", cause })),
+    )
+  }),
+})

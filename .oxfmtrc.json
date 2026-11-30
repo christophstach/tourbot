@@ -1,0 +1,6 @@
+{
+  "printWidth": 120,
+  "semi": false,
+  "singleQuote": false,
+  "ignorePatterns": [".alchemy/**", "node_modules/**", "pnpm-lock.yaml"]
+}

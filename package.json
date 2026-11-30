@@ -1,0 +1,38 @@
+{
+  "name": "tour-guide-whatsapp-bot",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Polite WhatsApp auto-replies for a tour guide on Cloudflare Workers, built with Effect and Alchemy.",
+  "packageManager": "pnpm@10.20.0",
+  "engines": {
+    "node": ">=24.11.1"
+  },
+  "scripts": {
+    "postinstall": "effect-tsgo patch",
+    "dev": "alchemy dev",
+    "deploy": "alchemy deploy",
+    "destroy": "alchemy destroy",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "oxlint --type-aware --deny-warnings",
+    "lint:fix": "oxlint --type-aware --fix",
+    "fmt": "oxfmt",
+    "fmt:check": "oxfmt --check",
+    "test": "vitest run",
+    "check": "pnpm fmt:check && pnpm lint && pnpm typecheck && pnpm test"
+  },
+  "dependencies": {
+    "@alchemy.run/cloudflare": "latest",
+    "alchemy": "latest",
+    "effect": "latest"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "^0.46.1",
+    "@effect/vitest": "latest",
+    "oxfmt": "latest",
+    "oxlint": "~1.85.0",
+    "oxlint-tsgolint": "~7.0.2003",
+    "typescript": "~7.0.2",
+    "vitest": "latest"
+  }
+}
