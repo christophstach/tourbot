@@ -13,13 +13,15 @@ Gebaut mit **Effect**, **Alchemy** (Infrastructure as Effects), **TypeScript 7 /
 
 Wenn **du selbst** in der WhatsApp-Business-App in einem Chat antwortest, hält sich der Bot dort 3 Stunden raus.
 
+**Wie ein Mensch:** Der Bot antwortet nicht sofort, sondern nach einer zufälligen Wartezeit (je nach Art der Nachricht), zeigt vorher kurz „schreibt…“ an und fasst mehrere Nachrichten hintereinander zu einer Antwort zusammen. Nachts (Nachtruhe in der eingestellten Zeitzone) wartet er bis morgens. Antwortest du in der Wartezeit selbst, schickt er nichts. Nur Notfälle beantwortet er sofort, mit der passenden Notrufnummer.
+
 ## Kosten: 0 €
 
 | Teil | Free-Limit |
 |---|---|
 | Cloudflare Workers | 100.000 Requests/Tag |
 | Workers AI (Gemma 4) | 10.000 Neurons/Tag, das sind ca. 1.000 Antworten |
-| Workers KV | 1.000 Writes/Tag (der Bot schreibt 1× pro Nachricht) |
+| Durable Objects (SQLite) | 100.000 Requests/Tag, ein Objekt pro Chat speichert Verlauf und Timer |
 | WhatsApp Cloud API | Antworten auf Kundennachrichten innerhalb von 24 h sind gratis |
 
 Ist das KI-Limit erreicht, schweigt der Bot bis 00:00 UTC. Du siehst alle Nachrichten ohnehin in der App.
@@ -27,19 +29,21 @@ Ist das KI-Limit erreicht, schweigt der Bot bis 00:00 UTC. Du siehst alle Nachri
 ## Aufbau
 
 ```
-alchemy.run.ts          Stack: KV-Namespace + Worker (Infrastruktur als Code)
+alchemy.run.ts          Stack: Worker + Durable Object (Infrastruktur als Code)
 src/
   worker.ts             Cloudflare Worker: Webhook, Signaturprüfung, Bindings
-  bot.ts                Kernlogik (reines Effect, voll getestet)
+  bot.ts                Kernlogik: Nachricht empfangen, Antwort planen, verzögert senden (reines Effect, voll getestet)
+  ChatRoom.ts           Durable Object pro Chat: Zustand + Alarm für die verzögerte Antwort
+  schedule.ts           Wartezeiten, Nachtruhe, Zeitzonen, Dauer von „schreibt…“
   tourInfo.ts           ← DEINE Tourdaten und Einstellungen
-  resources.ts          KV-Namespace und Modellwahl
+  resources.ts          Modellwahl
   signature.ts          HMAC-Prüfung der Meta-Signatur (WebCrypto)
   domain/               Schemas: WhatsApp-Payload, Modell-Antwort, Chat-Zustand, Fehler
-  services/             WhatsApp, Assistant (LLM), ChatStore (KV) als Effect-Services
+  services/             WhatsApp, Assistant (LLM), ChatStore, Timer als Effect-Services
 test/bot.test.ts        @effect/vitest, ohne Accounts lauffähig
 ```
 
-**Typsicherheit:** Alles, was von außen kommt (Meta-Webhook, Modell-Antwort, KV-Inhalt), wird mit `effect/Schema` dekodiert, bevor der Code es anfasst. Fehler sind getaggte Typen (`WhatsAppError`, `AssistantError`, `StoreError`) im Effect-Fehlerkanal. Secrets sind `Redacted`. Telefonnummern und Message-IDs sind gebrandete Typen. Der Compiler läuft mit `strict`, `exactOptionalPropertyTypes` und `noUncheckedIndexedAccess`. oxlint prüft type-aware, unter anderem auf `no-unsafe-*` und `switch-exhaustiveness-check`.
+**Typsicherheit:** Alles, was von außen kommt (Meta-Webhook, Modell-Antwort, gespeicherter Chat-Zustand), wird mit `effect/Schema` dekodiert, bevor der Code es anfasst. Fehler sind getaggte Typen (`WhatsAppError`, `AssistantError`, `StoreError`) im Effect-Fehlerkanal. Secrets sind `Redacted`. Telefonnummern und Message-IDs sind gebrandete Typen. Der Compiler läuft mit `strict`, `exactOptionalPropertyTypes` und `noUncheckedIndexedAccess`. oxlint prüft type-aware, unter anderem auf `no-unsafe-*` und `switch-exhaustiveness-check`.
 
 ## Setup
 
@@ -74,7 +78,7 @@ cp .env.example .env    # und ausfüllen
 ### 6. Deployen
 ```bash
 pnpm alchemy profile edit    # einmalig: Cloudflare-Login (OAuth oder API-Token)
-pnpm deploy                  # erstellt KV-Namespace + Worker, gibt die URL aus
+pnpm deploy                  # erstellt Worker + Durable Object, gibt die URL aus
 ```
 
 ### 7. Webhook bei Meta eintragen
@@ -89,7 +93,12 @@ Von einem anderen Handy schreiben: eine Tourfrage, ein Foto, „Ich habe meine T
 ## Anpassen
 - **Modell wechseln:** `MODEL` in `src/resources.ts`, z. B. `@cf/qwen/qwen3-30b-a3b-fp8` für viele chinesischsprachige Kunden.
 - **Ton und Regeln:** `systemPrompt` in `src/services/Assistant.ts`
-- **Zeiten:** `SETTINGS` in `src/tourInfo.ts`
+- **Zeiten und Verhalten:** `SETTINGS` in `src/tourInfo.ts`, danach `pnpm deploy`:
+  - `replyDelayMinutes`: Wartezeit pro Art (Tourfrage, Smalltalk, „braucht dich“), jeweils `min`/`max` in Minuten
+  - `bundleGapMinutes`: Mindestabstand nach der letzten Nachricht, damit mehrere Nachrichten eine Antwort bekommen
+  - `quietHours`: Nachtruhe an/aus, `start`/`end`, `timeZone` (beim Reisen anpassen, z. B. `"Asia/Tokyo"`), `spreadMinutes`
+  - `typingIndicator`: „schreibt…“ an/aus
+  - `humanTakeoverMinutes`, `chitchatCooldownMinutes`, `historyTurns`
 - **Lokal entwickeln:** `pnpm dev`
 - **Alles entfernen:** `pnpm destroy`
 

@@ -8,6 +8,8 @@ import { postJson } from "./Http.ts"
 export interface WhatsAppShape {
   readonly sendText: (to: WaId, text: string) => Effect.Effect<void, WhatsAppError>
   readonly markRead: (messageId: MessageId) => Effect.Effect<void, WhatsAppError>
+  /** Marks the message read and shows "typing…" until the reply is sent (at most 25 s). */
+  readonly showTyping: (messageId: MessageId) => Effect.Effect<void, WhatsAppError>
 }
 
 export class WhatsApp extends Context.Service<WhatsApp, WhatsAppShape>()("tourbot/WhatsApp") {}
@@ -33,5 +35,6 @@ export const makeWhatsApp = (config: WhatsAppConfig): WhatsAppShape => {
   return {
     sendText: (to, text) => send({ to, type: "text", text: { body: text } }),
     markRead: (messageId) => send({ status: "read", message_id: messageId }),
+    showTyping: (messageId) => send({ status: "read", message_id: messageId, typing_indicator: { type: "text" } }),
   }
 }

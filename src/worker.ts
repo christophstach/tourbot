@@ -4,12 +4,9 @@ import * as Effect from "effect/Effect"
 import { HttpServerRequest } from "effect/http/HttpServerRequest"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
 import * as Redacted from "effect/Redacted"
-import { handleWebhook } from "./bot.ts"
+import { webhookItems } from "./bot.ts"
+import { ChatRoom } from "./ChatRoom.ts"
 import { decodeWebhookPayload } from "./domain/WhatsApp.ts"
-import { BotState, MODEL } from "./resources.ts"
-import { Assistant, makeAssistant } from "./services/Assistant.ts"
-import { ChatStore, makeChatStore } from "./services/ChatStore.ts"
-import { makeWhatsApp, WhatsApp } from "./services/WhatsApp.ts"
 import { isValidSignature } from "./signature.ts"
 
 export default Cloudflare.Worker(
@@ -21,27 +18,11 @@ export default Cloudflare.Worker(
   // Construction phase: runs at deploy time and on cold start.
   Effect.gen(function* () {
     // Secrets are read from .env at deploy time and bound to the Worker as secret_text.
-    const whatsAppToken = yield* Config.Redacted("WHATSAPP_TOKEN")
     const appSecret = yield* Config.Redacted("APP_SECRET")
     const verifyToken = yield* Config.Redacted("VERIFY_TOKEN")
-    const phoneNumberId = yield* Config.String("PHONE_NUMBER_ID")
-    const graphVersion = yield* Config.String("GRAPH_VERSION").pipe(Config.withDefault("v24.0"))
 
-    const kv = yield* Cloudflare.KV.ReadWriteNamespace(BotState)
-    const ai = yield* Cloudflare.Workers.AI()
-
-    const whatsApp = makeWhatsApp({ token: whatsAppToken, phoneNumberId, graphVersion })
-    const store = makeChatStore({
-      get: (key) => kv.get(key),
-      put: (key, value, ttlSeconds) => kv.put(key, value, { expirationTtl: ttlSeconds }).pipe(Effect.asVoid),
-    })
-    const assistant = makeAssistant((messages) =>
-      ai.run(MODEL, {
-        messages: messages.map(({ role, content }) => ({ role, content })),
-        max_tokens: 300,
-        temperature: 0.3,
-      }),
-    )
+    // One Durable Object per chat holds its state and the timer for delayed replies.
+    const rooms = yield* ChatRoom
 
     // Runtime phase: runs once per HTTP request.
     return {
@@ -78,20 +59,19 @@ export default Cloudflare.Worker(
           return HttpServerResponse.text("OK")
         }
 
-        // Answer Meta immediately; the replies are sent in the background.
+        // Answer Meta immediately; each chat's Durable Object does the rest.
         yield* Cloudflare.waitUntil(
-          handleWebhook(payload.value).pipe(
-            Effect.tap((outcomes) => Effect.logInfo("handled", outcomes)),
-            Effect.provideService(WhatsApp, whatsApp),
-            Effect.provideService(Assistant, assistant),
-            Effect.provideService(ChatStore, store),
-          ),
+          Effect.forEach(
+            webhookItems(payload.value),
+            (item) => {
+              const room = rooms.getByName(item.chat)
+              return item._tag === "Message" ? room.receive(item.message) : room.guideEcho(item.chat)
+            },
+            { discard: true },
+          ).pipe(Effect.catchCause((cause) => Effect.logError("forwarding to chat failed", cause))),
         )
         return HttpServerResponse.text("OK")
       }),
     }
-  }).pipe(
-    Effect.provide(Cloudflare.KV.ReadWriteNamespaceBinding),
-    Effect.provide(Cloudflare.Workers.AIBinding),
-  ),
+  }),
 )

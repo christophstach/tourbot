@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema"
 
 /** How the model classified a customer message. */
-export const Category = Schema.Literals(["tour_question", "chitchat", "needs_guide"])
+export const Category = Schema.Literals(["tour_question", "chitchat", "needs_guide", "emergency"])
 export type Category = typeof Category.Type
 
 /** The model's structured answer. Anything that doesn't match this shape is rejected. */

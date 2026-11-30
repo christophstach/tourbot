@@ -31,12 +31,63 @@ export const TOUR_INFO = `
 - Refunds, complaints, lost items, medical issues, emergencies, special requests, private tour quotes.
 `
 
+export interface MinuteRange {
+  readonly min: number
+  readonly max: number
+}
+
+export interface Settings {
+  readonly humanTakeoverMinutes: number
+  readonly chitchatCooldownMinutes: number
+  readonly historyTurns: number
+  readonly replyDelayMinutes: {
+    readonly tour_question: MinuteRange
+    readonly chitchat: MinuteRange
+    readonly needs_guide: MinuteRange
+  }
+  readonly bundleGapMinutes: number
+  readonly quietHours: {
+    readonly enabled: boolean
+    readonly start: string
+    readonly end: string
+    readonly timeZone: string
+    readonly spreadMinutes: number
+  }
+  readonly typingIndicator: boolean
+}
+
 /** Behaviour knobs. All durations in minutes. */
-export const SETTINGS = {
+export const SETTINGS: Settings = {
   /** After you reply yourself in a chat, the bot stays quiet there this long. */
   humanTakeoverMinutes: 180,
   /** At most one "thanks for sharing" per customer within this window. */
   chitchatCooldownMinutes: 120,
   /** How many recent turns the model sees for context. */
   historyTurns: 6,
-} as const
+
+  /**
+   * Replies wait a random time within [min, max] minutes, so they look typed by you.
+   * Emergencies are always answered at once.
+   */
+  replyDelayMinutes: {
+    tour_question: { min: 2, max: 8 },
+    chitchat: { min: 10, max: 45 },
+    needs_guide: { min: 3, max: 10 },
+  },
+  /** Messages arriving in a row are answered together, at least this long after the last one. */
+  bundleGapMinutes: 1,
+
+  /** No replies at night (local time of `timeZone`). Replies wait until the end, plus a little. */
+  quietHours: {
+    enabled: true,
+    start: "23:00",
+    end: "07:00",
+    /** IANA time zone, e.g. "Europe/Berlin", "Asia/Tokyo", "Asia/Shanghai". Change it when you travel. */
+    timeZone: "Europe/Berlin",
+    /** Random extra minutes after `end`, so the morning replies don't all go out at 07:00 sharp. */
+    spreadMinutes: 30,
+  },
+
+  /** Show "typing…" in WhatsApp for a few seconds before each reply. */
+  typingIndicator: true,
+}

@@ -1,7 +1,9 @@
 import * as Clock from "effect/Clock"
+import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
-import type { ChatState, Turn } from "./domain/ChatState.ts"
-import type { Category } from "./domain/Decision.ts"
+import * as Random from "effect/Random"
+import type { ChatState, PendingMessage, Turn } from "./domain/ChatState.ts"
+import type { Category, Decision } from "./domain/Decision.ts"
 import type { StoreError, WhatsAppError } from "./domain/Errors.ts"
 import {
   type CustomerInput,
@@ -10,33 +12,43 @@ import {
   type WaId,
   type WebhookPayload,
 } from "./domain/WhatsApp.ts"
+import { delayWithin, MINUTE, outsideQuietHours, typingMillis } from "./schedule.ts"
 import { Assistant } from "./services/Assistant.ts"
 import { ChatStore } from "./services/ChatStore.ts"
+import { Timer } from "./services/Timer.ts"
 import { WhatsApp } from "./services/WhatsApp.ts"
-import { SETTINGS } from "./tourInfo.ts"
+import { SETTINGS, type Settings } from "./tourInfo.ts"
 
-/** What happened to one webhook item. Used for logs and tests. */
+/** The behaviour settings. Defaults to `SETTINGS` from tourInfo.ts; tests provide their own. */
+export const BotSettings = Context.Reference<Settings>("tourbot/BotSettings", { defaultValue: () => SETTINGS })
+
+/** What happened to one webhook item or one delayed run. Used for logs and tests. */
 export type Outcome =
   | Category
+  | "scheduled"
   | "duplicate"
   | "guide_active"
+  | "guide_replied"
   | "chitchat_silent"
   | "ignored_reaction"
-  | "voice_note"
   | "unsupported"
   | "model_failed"
   | "guide_echo"
+  | "nothing_pending"
+  | "not_due"
   | "failed"
 
-const MINUTE = 60_000
 const REMEMBERED_MESSAGE_IDS = 30
+
+/** Keeps the literal type, so every branch of a handler returns `Outcome`. */
+const outcome = (value: Outcome): Outcome => value
 
 const isWithin = (since: number | null, minutes: number, now: number): boolean =>
   since !== null && now - since < minutes * MINUTE
 
-const withTurns = (state: ChatState, ...turns: ReadonlyArray<Turn>): ChatState => ({
+const withTurns = (state: ChatState, historyTurns: number, ...turns: ReadonlyArray<Turn>): ChatState => ({
   ...state,
-  history: [...state.history, ...turns].slice(-SETTINGS.historyTurns),
+  history: [...state.history, ...turns].slice(-historyTurns),
 })
 
 /** Describes non-text messages in words, so the model can react to them. */
@@ -50,8 +62,9 @@ const describe = (input: CustomerInput): string | undefined => {
       return "[Customer sent a sticker]"
     case "Location":
       return "[Customer shared a location]"
-    case "Reaction":
     case "VoiceNote":
+      return "[Customer sent a voice message]"
+    case "Reaction":
     case "Unsupported":
       return undefined
   }
@@ -59,96 +72,207 @@ const describe = (input: CustomerInput): string | undefined => {
 
 const voiceNoteReply = `Thanks for the voice message! 😊 If it's about your tour, could you type it out? Otherwise I'll listen to it when I'm back.`
 
-const handleMessage = Effect.fn("Bot.handleMessage")(function* (message: IncomingMessage) {
+/** When several waiting messages can't be re-judged together, the most important one decides. */
+const PRIORITY: Record<Category, number> = { chitchat: 0, tour_question: 1, needs_guide: 2, emergency: 3 }
+
+const mostImportant = (pending: ReadonlyArray<PendingMessage>): Decision =>
+  pending.reduce<Decision>((best, item) => (PRIORITY[item.category] >= PRIORITY[best.category] ? item : best), {
+    category: "chitchat",
+    reply: "",
+  })
+
+/** Shows "typing…" (or just blue ticks), waits a moment, then sends. */
+const deliver = Effect.fn("Bot.deliver")(function* (to: WaId, lastMessageId: PendingMessage["id"], reply: string) {
   const whatsApp = yield* WhatsApp
+  const timer = yield* Timer
+  const settings = yield* BotSettings
+  // Blue ticks and "typing…" are nice to have; a failure here must not block the reply.
+  const receipt = settings.typingIndicator ? whatsApp.showTyping(lastMessageId) : whatsApp.markRead(lastMessageId)
+  yield* receipt.pipe(
+    Effect.tapError((error) => Effect.logWarning("read receipt failed", error)),
+    Effect.ignore,
+  )
+  if (settings.typingIndicator) yield* timer.pause(typingMillis(reply))
+  yield* whatsApp.sendText(to, reply)
+})
+
+/**
+ * A customer message arrived. Decides what it is right away, then either answers
+ * at once (emergency) or plans a delayed reply that covers every waiting message.
+ */
+export const receiveMessage = Effect.fn("Bot.receiveMessage")(function* (message: IncomingMessage) {
   const assistant = yield* Assistant
   const store = yield* ChatStore
+  const timer = yield* Timer
+  const settings = yield* BotSettings
   const now = yield* Clock.currentTimeMillis
 
   const previous = yield* store.get(message.from)
-  if (previous.recentMessageIds.includes(message.id)) return "duplicate" satisfies Outcome
+  if (previous.recentMessageIds.includes(message.id)) return outcome("duplicate")
 
   // Meta may deliver the same message twice; remembering its ID makes handling idempotent.
   let state: ChatState = {
     ...previous,
     recentMessageIds: [...previous.recentMessageIds, message.id].slice(-REMEMBERED_MESSAGE_IDS),
   }
-  const save = (outcome: Outcome) => store.set(message.from, state).pipe(Effect.as(outcome))
+  const save = (result: Outcome) => store.set(message.from, state).pipe(Effect.as(result))
 
   // The guide is chatting with this customer personally: stay out of the way.
-  if (isWithin(state.guideRepliedAt, SETTINGS.humanTakeoverMinutes, now)) {
+  if (isWithin(state.guideRepliedAt, settings.humanTakeoverMinutes, now)) {
     return yield* save("guide_active")
   }
 
-  // Blue ticks are nice to have; a failure here must not block the reply.
-  yield* whatsApp.markRead(message.id).pipe(
-    Effect.tapError((error) => Effect.logWarning("markRead failed", error)),
-    Effect.ignore,
-  )
-
   const input = toCustomerInput(message)
   if (input._tag === "Reaction") return yield* save("ignored_reaction")
-  if (input._tag === "VoiceNote") {
-    yield* whatsApp.sendText(message.from, voiceNoteReply)
-    return yield* save("voice_note")
-  }
   const text = describe(input)
   if (text === undefined) return yield* save("unsupported")
 
-  const decision = yield* assistant.decide(state.history, text).pipe(Effect.option)
-  if (decision._tag === "None") {
-    // When in doubt, say nothing: the guide sees the message in the app anyway.
-    yield* Effect.logError("model failed; leaving message for the guide")
-    return yield* save("model_failed")
+  let decision: Decision
+  if (input._tag === "VoiceNote") {
+    decision = { category: "needs_guide", reply: voiceNoteReply }
+  } else {
+    const decided = yield* assistant.decide(state.history, text).pipe(Effect.option)
+    if (decided._tag === "None") {
+      // When in doubt, say nothing: the guide sees the message in the app anyway.
+      yield* Effect.logError("model failed; leaving message for the guide")
+      return yield* save("model_failed")
+    }
+    decision = decided.value
   }
-  const { category, reply } = decision.value
 
-  if (category === "chitchat" && isWithin(state.chitchatRepliedAt, SETTINGS.chitchatCooldownMinutes, now)) {
-    state = withTurns(state, { role: "customer", text })
+  if (decision.category === "emergency") {
+    // No delay, no quiet hours. This reply also covers anything still waiting.
+    yield* deliver(message.from, message.id, decision.reply)
+    const waiting = state.pending.map((item): Turn => ({ role: "customer", text: item.text }))
+    state = withTurns(
+      { ...state, pending: [], replyAt: null },
+      settings.historyTurns,
+      ...waiting,
+      { role: "customer", text },
+      { role: "bot", text: decision.reply },
+    )
+    yield* Effect.logInfo("EMERGENCY", { from: message.from, text })
+    return yield* save("emergency")
+  }
+
+  const pendingItem: PendingMessage = {
+    id: message.id,
+    text,
+    receivedAt: now,
+    category: decision.category,
+    reply: decision.reply,
+  }
+  const planned = now + delayWithin(settings.replyDelayMinutes[decision.category], yield* Random.next)
+  // A more urgent message can pull an earlier reply forward, but every reply
+  // still waits a little after the latest message, so bursts get one answer.
+  const earliest = state.replyAt === null ? planned : Math.min(state.replyAt, planned)
+  const replyAt = outsideQuietHours(
+    Math.max(earliest, now + settings.bundleGapMinutes * MINUTE),
+    settings.quietHours,
+    yield* Random.next,
+  )
+
+  state = { ...state, pending: [...state.pending, pendingItem], replyAt }
+  yield* timer.wakeAt(replyAt)
+  return yield* save("scheduled")
+})
+
+/** The timer fired: send one reply for everything this customer wrote since the last one. */
+export const sendDueReply = Effect.fn("Bot.sendDueReply")(function* (waId: WaId) {
+  const assistant = yield* Assistant
+  const store = yield* ChatStore
+  const timer = yield* Timer
+  const settings = yield* BotSettings
+  const now = yield* Clock.currentTimeMillis
+
+  let state = yield* store.get(waId)
+  const save = (result: Outcome) => store.set(waId, state).pipe(Effect.as(result))
+  const pending = state.pending
+  const first = pending[0]
+  const last = pending.at(-1)
+  if (first === undefined || last === undefined) {
+    state = { ...state, replyAt: null }
+    return yield* save("nothing_pending")
+  }
+
+  // Woken too early (e.g. an older alarm): go back to sleep until the planned time.
+  if (state.replyAt !== null && now < state.replyAt - 1_000) {
+    yield* timer.wakeAt(state.replyAt)
+    return outcome("not_due")
+  }
+
+  const customerTurns = pending.map((item): Turn => ({ role: "customer", text: item.text }))
+  const done = { ...state, pending: [], replyAt: null }
+
+  // The guide answered personally while the reply was waiting.
+  if (state.guideRepliedAt !== null && state.guideRepliedAt >= first.receivedAt) {
+    state = withTurns(done, settings.historyTurns, ...customerTurns)
+    return yield* save("guide_replied")
+  }
+
+  // One message: reuse the decision made when it arrived. Several: judge them together.
+  const decision: Decision =
+    pending.length === 1
+      ? last
+      : yield* assistant.decide(state.history, pending.map((item) => item.text).join("\n")).pipe(
+          Effect.tapError((error) => Effect.logWarning("combined decision failed; using stored ones", error)),
+          Effect.orElseSucceed(() => mostImportant(pending)),
+        )
+
+  if (decision.category === "chitchat" && isWithin(state.chitchatRepliedAt, settings.chitchatCooldownMinutes, now)) {
+    state = withTurns(done, settings.historyTurns, ...customerTurns)
     return yield* save("chitchat_silent")
   }
 
-  yield* whatsApp.sendText(message.from, reply)
-  state = withTurns(state, { role: "customer", text }, { role: "bot", text: reply })
-  if (category === "chitchat") state = { ...state, chitchatRepliedAt: now }
-  if (category === "needs_guide") yield* Effect.logInfo("NEEDS_GUIDE", { from: message.from, text })
-  return yield* save(category)
+  yield* deliver(waId, last.id, decision.reply)
+  state = withTurns(done, settings.historyTurns, ...customerTurns, { role: "bot", text: decision.reply })
+  if (decision.category === "chitchat") state = { ...state, chitchatRepliedAt: now }
+  if (decision.category === "needs_guide") {
+    yield* Effect.logInfo("NEEDS_GUIDE", { from: waId, text: customerTurns.map((turn) => turn.text).join(" | ") })
+  }
+  return yield* save(decision.category)
 })
 
-/** The guide typed a message in the WhatsApp Business app: pause the bot for that chat. */
-const handleGuideEcho = Effect.fn("Bot.handleGuideEcho")(function* (to: WaId) {
+/** The guide typed a message in the WhatsApp Business app: pause the bot and drop waiting replies. */
+export const receiveGuideEcho = Effect.fn("Bot.receiveGuideEcho")(function* (to: WaId) {
   const store = yield* ChatStore
   const now = yield* Clock.currentTimeMillis
   const state = yield* store.get(to)
-  yield* store.set(to, { ...state, guideRepliedAt: now })
-  return "guide_echo" satisfies Outcome
+  const settings = yield* BotSettings
+  const dropped = state.pending.map((item): Turn => ({ role: "customer", text: item.text }))
+  yield* store.set(
+    to,
+    withTurns({ ...state, guideRepliedAt: now, pending: [], replyAt: null }, settings.historyTurns, ...dropped),
+  )
+  return outcome("guide_echo")
 })
 
 /** One failing item never stops the others; every failure is logged with its type. */
-const safely = <R>(
+export const safely = <R>(
   effect: Effect.Effect<Outcome, WhatsAppError | StoreError, R>,
 ): Effect.Effect<Outcome, never, R> =>
   effect.pipe(
     Effect.catchTags({
       WhatsAppError: (error) => Effect.logError("WhatsApp API failed", error).pipe(Effect.as("failed" as const)),
-      StoreError: (error) => Effect.logError("KV store failed", error).pipe(Effect.as("failed" as const)),
+      StoreError: (error) => Effect.logError("store failed", error).pipe(Effect.as("failed" as const)),
     }),
   )
 
-export const handleWebhook = Effect.fn("Bot.handleWebhook")(function* (payload: WebhookPayload) {
-  const outcomes: Array<Outcome> = []
-  for (const entry of payload.entry) {
-    for (const change of entry.changes) {
+/** One unit of work from a webhook, addressed to a single chat. */
+export type WebhookItem =
+  | { readonly _tag: "Message"; readonly chat: WaId; readonly message: IncomingMessage }
+  | { readonly _tag: "GuideEcho"; readonly chat: WaId }
+
+/** Splits a webhook into per-chat items, so each chat's Durable Object handles its own. */
+export const webhookItems = (payload: WebhookPayload): ReadonlyArray<WebhookItem> =>
+  payload.entry.flatMap((entry) =>
+    entry.changes.flatMap((change): ReadonlyArray<WebhookItem> => {
       if (change.field === "smb_message_echoes") {
-        for (const echo of change.value.message_echoes ?? []) {
-          outcomes.push(yield* safely(handleGuideEcho(echo.to)))
-        }
-      } else if (change.field === "messages") {
-        for (const message of change.value.messages ?? []) {
-          outcomes.push(yield* safely(handleMessage(message)))
-        }
+        return (change.value.message_echoes ?? []).map((echo) => ({ _tag: "GuideEcho", chat: echo.to }))
       }
-    }
-  }
-  return outcomes
-})
+      if (change.field === "messages") {
+        return (change.value.messages ?? []).map((message) => ({ _tag: "Message", chat: message.from, message }))
+      }
+      return []
+    }),
+  )

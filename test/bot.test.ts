@@ -1,144 +1,298 @@
 import { describe, expect, it } from "@effect/vitest"
 import * as Effect from "effect/Effect"
 import * as Redacted from "effect/Redacted"
-import { handleWebhook, type Outcome } from "../src/bot.ts"
+import * as TestClock from "effect/testing/TestClock"
+import { BotSettings, receiveGuideEcho, receiveMessage, safely, sendDueReply, webhookItems } from "../src/bot.ts"
 import type { Decision } from "../src/domain/Decision.ts"
 import { AssistantError, WhatsAppError } from "../src/domain/Errors.ts"
-import { decodeWebhookPayload, type WebhookPayload } from "../src/domain/WhatsApp.ts"
+import { decodeWebhookPayload, type IncomingMessage, type WaId } from "../src/domain/WhatsApp.ts"
+import { isQuietTime, localMinuteOfDay, outsideQuietHours } from "../src/schedule.ts"
 import { Assistant, extractJsonObject, makeAssistant } from "../src/services/Assistant.ts"
 import { ChatStore, makeChatStore, makeMemoryKv } from "../src/services/ChatStore.ts"
+import { Timer } from "../src/services/Timer.ts"
 import { WhatsApp } from "../src/services/WhatsApp.ts"
 import { isValidSignature } from "../src/signature.ts"
+import { SETTINGS, type Settings } from "../src/tourInfo.ts"
 
 // ---------- Test doubles ----------
 
-const makeHarness = (decide: () => Effect.Effect<Decision, AssistantError>) => {
+const MIN = 60_000
+
+/** Default settings for tests: no quiet hours, so the clock (which starts at 0) doesn't matter. */
+const testSettings: Settings = { ...SETTINGS, quietHours: { ...SETTINGS.quietHours, enabled: false } }
+
+const makeHarness = (
+  decide: (message: string) => Effect.Effect<Decision, AssistantError>,
+  settings: Settings = testSettings,
+) => {
   const sent: Array<{ readonly to: string; readonly text: string }> = []
+  const typing: Array<string> = []
   const read: Array<string> = []
+  const wakeUps: Array<number> = []
+  const decided: Array<string> = []
   let failSends = false
   const kv = makeMemoryKv()
 
-  const run = (payload: WebhookPayload): Effect.Effect<ReadonlyArray<Outcome>> =>
-    handleWebhook(payload).pipe(
+  const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
       Effect.provideService(WhatsApp, {
         sendText: (to, text) =>
           failSends
             ? Effect.fail(new WhatsAppError({ status: 500, cause: "boom" }))
             : Effect.sync(() => void sent.push({ to, text })),
         markRead: (id) => Effect.sync(() => void read.push(id)),
+        showTyping: (id) => Effect.sync(() => void typing.push(id)),
       }),
-      Effect.provideService(Assistant, { decide: () => decide() }),
+      Effect.provideService(Assistant, {
+        decide: (_history, message) => Effect.suspend(() => (decided.push(message), decide(message))),
+      }),
       Effect.provideService(ChatStore, makeChatStore(kv)),
+      Effect.provideService(Timer, {
+        wakeAt: (at) => Effect.sync(() => void wakeUps.push(at)),
+        pause: () => Effect.void,
+      }),
+      Effect.provideService(BotSettings, settings),
     )
 
   return {
     sent,
+    typing,
     read,
-    kv,
-    run,
+    wakeUps,
+    decided,
+    receive: (message: IncomingMessage) => provide(safely(receiveMessage(message))),
+    fire: (chat: string) => provide(safely(sendDueReply(chat as WaId))),
+    echo: (chat: string) => provide(safely(receiveGuideEcho(chat as WaId))),
     failSendsFromNowOn: () => {
       failSends = true
     },
   }
 }
 
-/** Builds a payload the same way production does: from raw JSON through the Schema. */
-const payload = (json: unknown): Effect.Effect<WebhookPayload> =>
-  decodeWebhookPayload(JSON.stringify(json)).pipe(Effect.orDie)
+/** Builds a message the same way production does: from raw JSON through the Schema. */
+const incoming = (json: Record<string, unknown>): Effect.Effect<IncomingMessage> =>
+  decodeWebhookPayload(
+    JSON.stringify({ entry: [{ changes: [{ field: "messages", value: { messages: [json] } }] }] }),
+  ).pipe(
+    Effect.orDie,
+    Effect.map((payload) => {
+      const item = webhookItems(payload)[0]
+      if (item?._tag !== "Message") throw new Error("expected a message")
+      return item.message
+    }),
+  )
 
-const messages = (...items: ReadonlyArray<Record<string, unknown>>) =>
-  payload({ entry: [{ changes: [{ field: "messages", value: { messages: items } }] }] })
-
-const text = (id: string, from: string, body: string) => ({ id, from, type: "text", text: { body } })
+const text = (id: string, from: string, body: string) => incoming({ id, from, type: "text", text: { body } })
 
 const reply = (decision: Decision) => () => Effect.succeed(decision)
 
 // ---------- Bot behaviour ----------
 
-describe("bot", () => {
-  it.effect("answers tour questions and marks them read", () =>
+describe("delayed replies", () => {
+  it.effect("waits within the configured range, then shows typing and answers", () =>
     Effect.gen(function* () {
-      const h = makeHarness(reply({ category: "tour_question", reply: "Exit 2, Longshan Temple MRT, 9:00 😊" }))
-      const outcomes = yield* h.run(yield* messages(text("m1", "886900", "Where do we meet?")))
-      expect(outcomes).toEqual(["tour_question"])
-      expect(h.sent).toEqual([{ to: "886900", text: "Exit 2, Longshan Temple MRT, 9:00 😊" }])
-      expect(h.read).toEqual(["m1"])
+      const h = makeHarness(reply({ category: "tour_question", reply: "Exit 2 at 9:00 😊" }))
+      expect(yield* h.receive(yield* text("m1", "886900", "Where do we meet?"))).toBe("scheduled")
+      expect(h.sent).toHaveLength(0)
+      const at = h.wakeUps[0] ?? 0
+      expect(at).toBeGreaterThanOrEqual(2 * MIN)
+      expect(at).toBeLessThanOrEqual(8 * MIN)
+
+      yield* TestClock.setTime(at)
+      expect(yield* h.fire("886900")).toBe("tour_question")
+      expect(h.typing).toEqual(["m1"])
+      expect(h.sent).toEqual([{ to: "886900", text: "Exit 2 at 9:00 😊" }])
+    }),
+  )
+
+  it.effect("goes back to sleep when woken too early", () =>
+    Effect.gen(function* () {
+      const h = makeHarness(reply({ category: "chitchat", reply: "Lovely!" }))
+      yield* h.receive(yield* text("m1", "886900", "Look at this view"))
+      expect(yield* h.fire("886900")).toBe("not_due")
+      expect(h.sent).toHaveLength(0)
+    }),
+  )
+
+  it.effect("answers several messages in a row with one reply", () =>
+    Effect.gen(function* () {
+      const h = makeHarness((message) =>
+        Effect.succeed<Decision>(
+          message.includes("\n")
+            ? { category: "tour_question", reply: "combined" }
+            : { category: "chitchat", reply: "single" },
+        ),
+      )
+      yield* h.receive(yield* text("m1", "886900", "Hi!"))
+      yield* h.receive(yield* text("m2", "886900", "What time tomorrow?"))
+      yield* TestClock.setTime(Math.max(...h.wakeUps))
+      expect(yield* h.fire("886900")).toBe("tour_question")
+      expect(h.decided.at(-1)).toBe("Hi!\nWhat time tomorrow?")
+      expect(h.sent).toEqual([{ to: "886900", text: "combined" }])
+      expect(h.typing).toEqual(["m2"])
+    }),
+  )
+
+  it.effect("a more urgent message pulls the reply forward", () =>
+    Effect.gen(function* () {
+      const settings: Settings = {
+        ...testSettings,
+        replyDelayMinutes: {
+          chitchat: { min: 40, max: 40 },
+          tour_question: { min: 5, max: 5 },
+          needs_guide: { min: 5, max: 5 },
+        },
+      }
+      const h = makeHarness(
+        (message) =>
+          Effect.succeed<Decision>(
+            message.startsWith("Photo")
+              ? { category: "chitchat", reply: "x" }
+              : { category: "tour_question", reply: "y" },
+          ),
+        settings,
+      )
+      yield* h.receive(yield* text("m1", "886900", "Photo from yesterday"))
+      expect(h.wakeUps).toEqual([40 * MIN])
+      yield* h.receive(yield* text("m2", "886900", "When do we leave?"))
+      expect(h.wakeUps.at(-1)).toBe(5 * MIN)
+    }),
+  )
+
+  it.effect("answers emergencies immediately", () =>
+    Effect.gen(function* () {
+      const h = makeHarness(reply({ category: "emergency", reply: "Please call 112 now. I'll call you right away." }))
+      expect(yield* h.receive(yield* text("m1", "886900", "My husband collapsed"))).toBe("emergency")
+      expect(h.sent).toHaveLength(1)
+      expect(h.wakeUps).toHaveLength(0)
+    }),
+  )
+
+  it.effect("drops the waiting reply when the guide answers personally", () =>
+    Effect.gen(function* () {
+      const h = makeHarness(reply({ category: "tour_question", reply: "should not be sent" }))
+      yield* h.receive(yield* text("m1", "886900", "Where is the bus?"))
+      yield* TestClock.adjust(MIN)
+      yield* h.echo("886900")
+      yield* TestClock.setTime(h.wakeUps[0] ?? 0)
+      expect(yield* h.fire("886900")).toBe("nothing_pending")
+      expect(h.sent).toHaveLength(0)
+    }),
+  )
+
+  it.effect("stays quiet for new messages after the guide replies personally", () =>
+    Effect.gen(function* () {
+      const h = makeHarness(reply({ category: "tour_question", reply: "should not be sent" }))
+      yield* h.echo("886911")
+      expect(yield* h.receive(yield* text("m2", "886911", "Thanks!"))).toBe("guide_active")
+      expect(h.wakeUps).toHaveLength(0)
     }),
   )
 
   it.effect("sends only one chit-chat reply within the cooldown", () =>
     Effect.gen(function* () {
       const h = makeHarness(reply({ category: "chitchat", reply: "What a lovely photo! 😊" }))
-      const outcomes = yield* h.run(
-        yield* messages(
-          { id: "p1", from: "886900", type: "image", image: { caption: "Sunset in Kyoto" } },
-          { id: "p2", from: "886900", type: "image", image: {} },
-          text("p3", "886900", "and here's my cat"),
-        ),
-      )
-      expect(outcomes).toEqual(["chitchat", "chitchat_silent", "chitchat_silent"])
+      yield* h.receive(yield* incoming({ id: "p1", from: "886900", type: "image", image: { caption: "Sunset" } }))
+      yield* TestClock.setTime(h.wakeUps.at(-1) ?? 0)
+      expect(yield* h.fire("886900")).toBe("chitchat")
+      yield* h.receive(yield* text("p2", "886900", "and here's my cat"))
+      yield* TestClock.setTime(h.wakeUps.at(-1) ?? 0)
+      expect(yield* h.fire("886900")).toBe("chitchat_silent")
       expect(h.sent).toHaveLength(1)
     }),
   )
 
-  it.effect("ignores duplicate deliveries from Meta", () =>
+  it.effect("ignores duplicate deliveries and reactions", () =>
     Effect.gen(function* () {
       const h = makeHarness(reply({ category: "tour_question", reply: "x" }))
-      yield* h.run(yield* messages(text("m1", "886900", "hi")))
-      const outcomes = yield* h.run(yield* messages(text("m1", "886900", "hi")))
-      expect(outcomes).toEqual(["duplicate"])
-      expect(h.sent).toHaveLength(1)
+      yield* h.receive(yield* text("m1", "886900", "hi"))
+      expect(yield* h.receive(yield* text("m1", "886900", "hi"))).toBe("duplicate")
+      expect(
+        yield* h.receive(yield* incoming({ id: "r1", from: "886900", type: "reaction", reaction: { emoji: "❤️" } })),
+      ).toBe("ignored_reaction")
+      expect(h.wakeUps).toHaveLength(1)
     }),
   )
 
-  it.effect("stays quiet after the guide replies personally", () =>
+  it.effect("answers a voice note with the fixed text, without the model", () =>
     Effect.gen(function* () {
-      const h = makeHarness(reply({ category: "tour_question", reply: "should not be sent" }))
-      yield* h.run(
-        yield* payload({
-          entry: [{ changes: [{ field: "smb_message_echoes", value: { message_echoes: [{ to: "886911" }] } }] }],
-        }),
-      )
-      const outcomes = yield* h.run(yield* messages(text("m2", "886911", "Thanks Alex!")))
-      expect(outcomes).toEqual(["guide_active"])
-      expect(h.sent).toHaveLength(0)
-    }),
-  )
-
-  it.effect("ignores reactions and nudges voice notes", () =>
-    Effect.gen(function* () {
-      const h = makeHarness(reply({ category: "chitchat", reply: "x" }))
-      const outcomes = yield* h.run(
-        yield* messages(
-          { id: "r1", from: "886922", type: "reaction", reaction: { emoji: "❤️" } },
-          { id: "a1", from: "886922", type: "audio", audio: {} },
-        ),
-      )
-      expect(outcomes).toEqual(["ignored_reaction", "voice_note"])
-      expect(h.sent).toHaveLength(1)
+      const h = makeHarness(() => Effect.fail(new AssistantError({ reason: "ModelCall", cause: "unused" })))
+      yield* h.receive(yield* incoming({ id: "a1", from: "886922", type: "audio", audio: {} }))
+      yield* TestClock.setTime(h.wakeUps[0] ?? 0)
+      expect(yield* h.fire("886922")).toBe("needs_guide")
       expect(h.sent[0]?.text).toMatch(/voice message/)
+      expect(h.decided).toHaveLength(0)
     }),
   )
 
   it.effect("says nothing when the model fails", () =>
     Effect.gen(function* () {
       const h = makeHarness(() => Effect.fail(new AssistantError({ reason: "ModelCall", cause: "limit" })))
-      const outcomes = yield* h.run(yield* messages(text("m3", "886933", "hello?")))
-      expect(outcomes).toEqual(["model_failed"])
-      expect(h.sent).toHaveLength(0)
+      expect(yield* h.receive(yield* text("m3", "886933", "hello?"))).toBe("model_failed")
+      expect(h.wakeUps).toHaveLength(0)
     }),
   )
 
-  it.effect("keeps handling other messages when sending fails", () =>
+  it.effect("only marks read, without typing, when the indicator is off", () =>
     Effect.gen(function* () {
-      const h = makeHarness(reply({ category: "tour_question", reply: "x" }))
-      h.failSendsFromNowOn()
-      const outcomes = yield* h.run(
-        yield* messages(text("m4", "886944", "q1"), text("m5", "886955", "q2")),
-      )
-      expect(outcomes).toEqual(["failed", "failed"])
+      const h = makeHarness(reply({ category: "tour_question", reply: "x" }), {
+        ...testSettings,
+        typingIndicator: false,
+      })
+      yield* h.receive(yield* text("m1", "886900", "q"))
+      yield* TestClock.setTime(h.wakeUps[0] ?? 0)
+      yield* h.fire("886900")
+      expect(h.typing).toHaveLength(0)
+      expect(h.read).toEqual(["m1"])
     }),
   )
+
+  it.effect("reports a failed send instead of crashing", () =>
+    Effect.gen(function* () {
+      const h = makeHarness(reply({ category: "tour_question", reply: "x" }))
+      yield* h.receive(yield* text("m4", "886944", "q1"))
+      h.failSendsFromNowOn()
+      yield* TestClock.setTime(h.wakeUps[0] ?? 0)
+      expect(yield* h.fire("886944")).toBe("failed")
+    }),
+  )
+
+  it.effect("moves replies out of quiet hours", () =>
+    Effect.gen(function* () {
+      // The test clock starts at 1970-01-01 00:00 UTC, inside 23:00–07:00 UTC.
+      const settings: Settings = {
+        ...testSettings,
+        quietHours: { enabled: true, start: "23:00", end: "07:00", timeZone: "UTC", spreadMinutes: 30 },
+      }
+      const h = makeHarness(reply({ category: "tour_question", reply: "x" }), settings)
+      yield* h.receive(yield* text("m1", "886900", "q"))
+      const at = h.wakeUps[0] ?? 0
+      expect(at).toBeGreaterThanOrEqual(7 * 60 * MIN)
+      expect(at).toBeLessThan(7 * 60 * MIN + 30 * MIN)
+    }),
+  )
+})
+
+describe("quiet hours", () => {
+  const quiet = { enabled: true, start: "23:00", end: "07:00", timeZone: "Asia/Tokyo", spreadMinutes: 0 }
+  // 2026-12-01 15:30 UTC is 00:30 in Tokyo.
+  const tokyoNight = Date.UTC(2026, 11, 1, 15, 30)
+
+  it("uses the configured time zone", () => {
+    expect(localMinuteOfDay(tokyoNight, "Asia/Tokyo")).toBe(30)
+    expect(isQuietTime(tokyoNight, quiet)).toBe(true)
+    expect(isQuietTime(tokyoNight, { ...quiet, timeZone: "Europe/Berlin" })).toBe(false)
+  })
+
+  it("moves a night-time reply to the end of the window", () => {
+    expect(outsideQuietHours(tokyoNight, quiet, 0)).toBe(Date.UTC(2026, 11, 1, 22, 0))
+  })
+
+  it("leaves day-time replies alone and can be switched off", () => {
+    const tokyoNoon = Date.UTC(2026, 11, 1, 3, 0)
+    expect(outsideQuietHours(tokyoNoon, quiet, 0)).toBe(tokyoNoon)
+    expect(outsideQuietHours(tokyoNight, { ...quiet, enabled: false }, 0)).toBe(tokyoNight)
+  })
 })
 
 // ---------- Model output parsing ----------
