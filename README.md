@@ -7,7 +7,7 @@ Gebaut mit **Effect**, **Alchemy** (Infrastructure as Effects), **TypeScript 7 /
 |---|---|
 | Tourfrage („Wo treffen wir uns?“) | Antwortet aus `src/tourInfo.ts` |
 | Fotos, Geschichten, Danke, Smalltalk | **Eine** kurze, herzliche Antwort, danach 2 h Ruhe |
-| Erstattung, Beschwerde, Verlorenes, Unklares | „Alex meldet sich persönlich“, den Rest übernimmst du |
+| Erstattung, Beschwerde, Verlorenes, Unklares | „I'll get back to you personally“ (in deinem Namen), den Rest übernimmst du |
 | Emoji-Reaktion | Nichts |
 | Sprachnachricht | Bittet freundlich, es zu tippen |
 

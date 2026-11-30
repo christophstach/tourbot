@@ -13,7 +13,7 @@ import {
 import { Assistant } from "./services/Assistant.ts"
 import { ChatStore } from "./services/ChatStore.ts"
 import { WhatsApp } from "./services/WhatsApp.ts"
-import { GUIDE_NAME, SETTINGS } from "./tourInfo.ts"
+import { SETTINGS } from "./tourInfo.ts"
 
 /** What happened to one webhook item. Used for logs and tests. */
 export type Outcome =
@@ -57,7 +57,7 @@ const describe = (input: CustomerInput): string | undefined => {
   }
 }
 
-const voiceNoteReply = `Thanks for the voice message! 😊 If it's about your tour, could you type it out? Otherwise ${GUIDE_NAME} will listen when they're back.`
+const voiceNoteReply = `Thanks for the voice message! 😊 If it's about your tour, could you type it out? Otherwise I'll listen to it when I'm back.`
 
 const handleMessage = Effect.fn("Bot.handleMessage")(function* (message: IncomingMessage) {
   const whatsApp = yield* WhatsApp
