@@ -15,7 +15,7 @@ export interface WhatsAppShape {
 export class WhatsApp extends Context.Service<WhatsApp, WhatsAppShape>()("tourbot/WhatsApp") {}
 
 export interface WhatsAppConfig {
-  readonly token: Redacted.Redacted<string>
+  readonly token: Redacted.Redacted
   readonly phoneNumberId: string
   readonly graphVersion: string
 }

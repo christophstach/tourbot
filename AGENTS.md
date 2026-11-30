@@ -6,18 +6,18 @@ Guide for AI coding agents (and humans) working on **tourbot**: a WhatsApp auto-
 
 Use **pnpm** (pinned via `packageManager`). Node 24.11.1+ is expected.
 
-| Command | What it does |
-|---|---|
-| `pnpm install` | Install; runs `effect-tsgo patch` afterwards |
-| `pnpm check` | Everything below in one go: format check, lint, typecheck, tests |
-| `pnpm test` | Vitest via `@effect/vitest` (no accounts or network needed) |
-| `pnpm typecheck` | `tsc --noEmit` with TypeScript 7 / Effect language-service diagnostics |
-| `pnpm lint` / `pnpm lint:fix` | oxlint, type-aware, warnings are errors |
-| `pnpm fmt` / `pnpm fmt:check` | oxfmt |
-| `pnpm dev` | Local dev via Alchemy |
-| `pnpm deploy` / `pnpm destroy` | Deploy or remove the Cloudflare stack |
+| Command                        | What it does                                                           |
+| ------------------------------ | ---------------------------------------------------------------------- |
+| `pnpm install`                 | Install; runs `effect-tsgo patch` afterwards                           |
+| `pnpm check`                   | Everything below in one go: format check, lint, typecheck, tests       |
+| `pnpm test`                    | Vitest via `@effect/vitest` (no accounts or network needed)            |
+| `pnpm typecheck`               | `tsc --noEmit` with TypeScript 7 / Effect language-service diagnostics |
+| `pnpm lint` / `pnpm lint:fix`  | oxlint, type-aware, warnings are errors                                |
+| `pnpm fmt` / `pnpm fmt:check`  | oxfmt                                                                  |
+| `pnpm dev`                     | Local dev via Alchemy                                                  |
+| `pnpm deploy` / `pnpm destroy` | Deploy or remove the Cloudflare stack                                  |
 
-Before committing, at least `pnpm typecheck` and `pnpm test` must pass. Note: dependencies are on `latest` without a lockfile, so lint and format rules can drift; don't mass-reformat unrelated files just because a newer oxfmt/oxlint disagrees.
+Before committing, `pnpm check` must pass; CI (`.github/workflows/check.yml`) runs it on every push and pull request. Versions are pinned and locked in `pnpm-lock.yaml`; Alchemy is a beta, so it is pinned exactly. Upgrade deliberately (`pnpm up`), then run `pnpm check`.
 
 ## Architecture
 

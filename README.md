@@ -3,13 +3,13 @@
 Antwortet höflich auf WhatsApp-Nachrichten deiner Kunden und läuft **kostenlos** auf Cloudflare Workers.
 Gebaut mit **Effect**, **Alchemy** (Infrastructure as Effects), **TypeScript 7 / Effect tsgo**, **oxlint** und **oxfmt**.
 
-| Kunde schickt | Bot macht |
-|---|---|
-| Tourfrage („Wo treffen wir uns?“) | Antwortet aus `src/tourInfo.ts` |
-| Fotos, Geschichten, Danke, Smalltalk | **Eine** kurze, herzliche Antwort, danach 2 h Ruhe |
+| Kunde schickt                                | Bot macht                                                                   |
+| -------------------------------------------- | --------------------------------------------------------------------------- |
+| Tourfrage („Wo treffen wir uns?“)            | Antwortet aus `src/tourInfo.ts`                                             |
+| Fotos, Geschichten, Danke, Smalltalk         | **Eine** kurze, herzliche Antwort, danach 2 h Ruhe                          |
 | Erstattung, Beschwerde, Verlorenes, Unklares | „I'll get back to you personally“ (in deinem Namen), den Rest übernimmst du |
-| Emoji-Reaktion | Nichts |
-| Sprachnachricht | Bittet freundlich, es zu tippen |
+| Emoji-Reaktion                               | Nichts                                                                      |
+| Sprachnachricht                              | Bittet freundlich, es zu tippen                                             |
 
 Wenn **du selbst** in der WhatsApp-Business-App in einem Chat antwortest, hält sich der Bot dort 3 Stunden raus.
 
@@ -17,12 +17,12 @@ Wenn **du selbst** in der WhatsApp-Business-App in einem Chat antwortest, hält 
 
 ## Kosten: 0 €
 
-| Teil | Free-Limit |
-|---|---|
-| Cloudflare Workers | 100.000 Requests/Tag |
-| Workers AI (Gemma 4) | 10.000 Neurons/Tag, das sind ca. 1.000 Antworten |
+| Teil                     | Free-Limit                                                            |
+| ------------------------ | --------------------------------------------------------------------- |
+| Cloudflare Workers       | 100.000 Requests/Tag                                                  |
+| Workers AI (Gemma 4)     | 10.000 Neurons/Tag, das sind ca. 1.000 Antworten                      |
 | Durable Objects (SQLite) | 100.000 Requests/Tag, ein Objekt pro Chat speichert Verlauf und Timer |
-| WhatsApp Cloud API | Antworten auf Kundennachrichten innerhalb von 24 h sind gratis |
+| WhatsApp Cloud API       | Antworten auf Kundennachrichten innerhalb von 24 h sind gratis        |
 
 Ist das KI-Limit erreicht, schweigt der Bot bis 00:00 UTC. Du siehst alle Nachrichten ohnehin in der App.
 
@@ -48,18 +48,22 @@ test/bot.test.ts        @effect/vitest, ohne Accounts lauffähig
 ## Setup
 
 ### 1. Voraussetzungen
+
 - Node.js 24.11.1+ und pnpm
 - Ein kostenloser Cloudflare-Account
 - Die **WhatsApp-Business-App** auf deiner Kundennummer, schon eine Weile in Benutzung (für „Coexistence“)
 
 ### 2. Installieren und prüfen
+
 ```bash
 pnpm install          # führt danach automatisch "effect-tsgo patch" aus
 pnpm check            # oxfmt --check, oxlint, tsc (TS 7 + Effect-Diagnosen), Tests
 ```
+
 In VS Code oder Zed die TypeScript-Native-Preview-Extension bzw. „Effect Language Service (tsgo)“ verwenden. `npx @effect/tsgo setup` zeigt die nötigen Editor-Einstellungen.
 
 ### 3. Meta / WhatsApp verbinden
+
 1. developers.facebook.com → **Create App** → Typ **Business** → Produkt **WhatsApp** hinzufügen.
 2. Unter **WhatsApp → API Setup** deine Nummer hinzufügen und dabei die Option für eine **bestehende WhatsApp-Business-App-Nummer** wählen (Coexistence, per QR-Code oder Code aus der App). Die App funktioniert danach weiter, und der Chatverlauf bleibt.
    Falls deine Nummer noch nicht zugelassen ist, nimm vorerst eine zweite Nummer nur für den Bot.
@@ -68,29 +72,36 @@ In VS Code oder Zed die TypeScript-Native-Preview-Extension bzw. „Effect Langu
 5. App-Einstellungen → Allgemein → **App-Geheimcode** kopieren.
 
 ### 4. Secrets eintragen
+
 ```bash
 cp .env.example .env    # und ausfüllen
 ```
 
 ### 5. Tourdaten anpassen
+
 `src/tourInfo.ts` mit deinen Touren, Treffpunkten, Preisen und Regeln füllen. Der Bot antwortet **nur** aus diesem Text.
 
 ### 6. Deployen
+
 ```bash
 pnpm alchemy profile edit    # einmalig: Cloudflare-Login (OAuth oder API-Token)
 pnpm deploy                  # erstellt Worker + Durable Object, gibt die URL aus
 ```
 
 ### 7. Webhook bei Meta eintragen
+
 Meta-App → **WhatsApp → Configuration → Webhook**
+
 - Callback URL: `<ausgegebene URL>/webhook`
 - Verify token: dein `VERIFY_TOKEN`
 - Felder abonnieren: **`messages`** und **`smb_message_echoes`** (damit der Bot merkt, wenn du selbst antwortest)
 
 ### 8. Testen
+
 Von einem anderen Handy schreiben: eine Tourfrage, ein Foto, „Ich habe meine Tasche verloren“. Logs findest du im Cloudflare-Dashboard unter Workers → TourBot → Logs. Zeilen mit `NEEDS_GUIDE` warten auf dich.
 
 ## Anpassen
+
 - **Modell wechseln:** `MODEL` in `src/resources.ts`, z. B. `@cf/qwen/qwen3-30b-a3b-fp8` für viele chinesischsprachige Kunden.
 - **Ton und Regeln:** `systemPrompt` in `src/services/Assistant.ts`
 - **Zeiten und Verhalten:** `SETTINGS` in `src/tourInfo.ts`, danach `pnpm deploy`:
@@ -103,5 +114,6 @@ Von einem anderen Handy schreiben: eine Tourfrage, ein Foto, „Ich habe meine T
 - **Alles entfernen:** `pnpm destroy`
 
 ## Regeln
+
 - WhatsApp erlaubt nur Business-Bots. Allgemeine „frag mich alles“-KI-Chatbots sind seit 15.01.2026 auf der Business-API verboten. Halte den Bot bei deinen Touren.
 - Der Bot **antwortet** nur. Kunden von dir aus anzuschreiben braucht von Meta genehmigte Templates und ist nicht eingebaut.

@@ -1,11 +1,12 @@
 import { describe, expect, it } from "@effect/vitest"
 import * as Effect from "effect/Effect"
 import * as Redacted from "effect/Redacted"
+import * as Schema from "effect/Schema"
 import * as TestClock from "effect/testing/TestClock"
 import { BotSettings, receiveGuideEcho, receiveMessage, safely, sendDueReply, webhookItems } from "../src/bot.ts"
 import type { Decision } from "../src/domain/Decision.ts"
 import { AssistantError, WhatsAppError } from "../src/domain/Errors.ts"
-import { decodeWebhookPayload, type IncomingMessage, type WaId } from "../src/domain/WhatsApp.ts"
+import { decodeWebhookPayload, type IncomingMessage, WaId } from "../src/domain/WhatsApp.ts"
 import { isQuietTime, localMinuteOfDay, outsideQuietHours } from "../src/schedule.ts"
 import { Assistant, extractJsonObject, makeAssistant } from "../src/services/Assistant.ts"
 import { ChatStore, makeChatStore, makeMemoryKv } from "../src/services/ChatStore.ts"
@@ -17,6 +18,7 @@ import { SETTINGS, type Settings } from "../src/tourInfo.ts"
 // ---------- Test doubles ----------
 
 const MIN = 60_000
+const waId = Schema.decodeSync(WaId)
 
 /** Default settings for tests: no quiet hours, so the clock (which starts at 0) doesn't matter. */
 const testSettings: Settings = { ...SETTINGS, quietHours: { ...SETTINGS.quietHours, enabled: false } }
@@ -61,8 +63,8 @@ const makeHarness = (
     wakeUps,
     decided,
     receive: (message: IncomingMessage) => provide(safely(receiveMessage(message))),
-    fire: (chat: string) => provide(safely(sendDueReply(chat as WaId))),
-    echo: (chat: string) => provide(safely(receiveGuideEcho(chat as WaId))),
+    fire: (chat: string) => provide(safely(sendDueReply(waId(chat)))),
+    echo: (chat: string) => provide(safely(receiveGuideEcho(waId(chat)))),
     failSendsFromNowOn: () => {
       failSends = true
     },
@@ -297,19 +299,19 @@ describe("quiet hours", () => {
 
 // ---------- Model output parsing ----------
 
-describe("assistant", () => {
-  const decide = (raw: unknown) => makeAssistant(() => Effect.succeed(raw)).decide([], "hi")
+const decideFrom = (raw: unknown) => makeAssistant(() => Effect.succeed(raw)).decide([], "hi")
 
+describe("assistant", () => {
   it.effect("accepts the classic { response } shape, even wrapped in a code fence", () =>
     Effect.gen(function* () {
-      const result = yield* decide({ response: '```json\n{"category":"chitchat","reply":"Hi!"}\n```' })
+      const result = yield* decideFrom({ response: '```json\n{"category":"chitchat","reply":"Hi!"}\n```' })
       expect(result).toEqual({ category: "chitchat", reply: "Hi!" })
     }),
   )
 
   it.effect("accepts the OpenAI-style { choices } shape", () =>
     Effect.gen(function* () {
-      const result = yield* decide({
+      const result = yield* decideFrom({
         choices: [{ message: { content: '{"category":"needs_guide","reply":"Alex will reply soon."}' } }],
       })
       expect(result.category).toBe("needs_guide")
@@ -318,7 +320,7 @@ describe("assistant", () => {
 
   it.effect("rejects unknown categories", () =>
     Effect.gen(function* () {
-      const error = yield* decide({ response: '{"category":"spam","reply":"x"}' }).pipe(Effect.flip)
+      const error = yield* decideFrom({ response: '{"category":"spam","reply":"x"}' }).pipe(Effect.flip)
       expect(error.reason).toBe("BadResponse")
     }),
   )
@@ -330,22 +332,22 @@ describe("assistant", () => {
 
 // ---------- Webhook signature ----------
 
+const sign = async (value: string): Promise<string> => {
+  const encoder = new TextEncoder()
+  const key = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode("appsecret"),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  )
+  const mac = await crypto.subtle.sign("HMAC", key, encoder.encode(value))
+  return `sha256=${Array.from(new Uint8Array(mac), (b) => b.toString(16).padStart(2, "0")).join("")}`
+}
+
 describe("signature", () => {
   const secret = Redacted.make("appsecret")
   const body = '{"entry":[]}'
-
-  const sign = async (value: string): Promise<string> => {
-    const encoder = new TextEncoder()
-    const key = await crypto.subtle.importKey(
-      "raw",
-      encoder.encode("appsecret"),
-      { name: "HMAC", hash: "SHA-256" },
-      false,
-      ["sign"],
-    )
-    const mac = await crypto.subtle.sign("HMAC", key, encoder.encode(value))
-    return `sha256=${Array.from(new Uint8Array(mac), (b) => b.toString(16).padStart(2, "0")).join("")}`
-  }
 
   it.effect("accepts Meta's signature and rejects forgeries", () =>
     Effect.gen(function* () {

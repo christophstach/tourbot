@@ -18,7 +18,7 @@ const constantTimeEqual = (a: string, b: string): boolean => {
  * Any crypto failure counts as an invalid signature.
  */
 export const isValidSignature = (
-  appSecret: Redacted.Redacted<string>,
+  appSecret: Redacted.Redacted,
   rawBody: string,
   header: string | undefined,
 ): Effect.Effect<boolean> => {

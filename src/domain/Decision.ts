@@ -20,9 +20,7 @@ export const decodeDecisionJson = Schema.decodeUnknownEffect(Schema.fromJsonStri
 export const ModelOutput = Schema.Union([
   Schema.Struct({ response: Schema.String }),
   Schema.Struct({
-    choices: Schema.NonEmptyArray(
-      Schema.Struct({ message: Schema.Struct({ content: Schema.String }) }),
-    ),
+    choices: Schema.NonEmptyArray(Schema.Struct({ message: Schema.Struct({ content: Schema.String }) })),
   }),
 ])
 export type ModelOutput = typeof ModelOutput.Type

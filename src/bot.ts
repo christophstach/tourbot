@@ -66,8 +66,9 @@ const describe = (input: CustomerInput): string | undefined => {
       return "[Customer sent a voice message]"
     case "Reaction":
     case "Unsupported":
-      return undefined
+      break
   }
+  return undefined
 }
 
 const voiceNoteReply = `Thanks for the voice message! 😊 If it's about your tour, could you type it out? Otherwise I'll listen to it when I'm back.`
