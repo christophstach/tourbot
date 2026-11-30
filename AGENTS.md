@@ -1,0 +1,62 @@
+# AGENTS.md
+
+Guide for AI coding agents (and humans) working on **tourbot**: a WhatsApp auto-reply bot for a tour guide, running for free on Cloudflare Workers. It is written in TypeScript with **Effect** (v4) and deployed with **Alchemy** (infrastructure as Effects). The README is in German and written for the guide; this file is for whoever changes the code.
+
+## Commands
+
+Use **pnpm** (pinned via `packageManager`). Node 24.11.1+ is expected.
+
+| Command | What it does |
+|---|---|
+| `pnpm install` | Install; runs `effect-tsgo patch` afterwards |
+| `pnpm check` | Everything below in one go: format check, lint, typecheck, tests |
+| `pnpm test` | Vitest via `@effect/vitest` (no accounts or network needed) |
+| `pnpm typecheck` | `tsc --noEmit` with TypeScript 7 / Effect language-service diagnostics |
+| `pnpm lint` / `pnpm lint:fix` | oxlint, type-aware, warnings are errors |
+| `pnpm fmt` / `pnpm fmt:check` | oxfmt |
+| `pnpm dev` | Local dev via Alchemy |
+| `pnpm deploy` / `pnpm destroy` | Deploy or remove the Cloudflare stack |
+
+Before committing, at least `pnpm typecheck` and `pnpm test` must pass. Note: dependencies are on `latest` without a lockfile, so lint and format rules can drift; don't mass-reformat unrelated files just because a newer oxfmt/oxlint disagrees.
+
+## Architecture
+
+```
+Meta webhook ──► worker.ts ──► ChatRoom (Durable Object, one per customer)
+                 verify HMAC     receive(): dedupe, classify with the LLM, plan reply time, setAlarm
+                 split by chat   alarm():   send one reply for all waiting messages
+                                 guideEcho(): guide answered personally → pause + drop waiting reply
+```
+
+- `alchemy.run.ts`: the stack (Worker; the Durable Object comes with it).
+- `src/worker.ts`: HTTP entry. GET `/webhook` = Meta verification, POST `/webhook` = signature check (`signature.ts`), decode, then forward each item to that chat's Durable Object with `waitUntil`. Answers Meta immediately.
+- `src/ChatRoom.ts`: Durable Object per chat (`getByName(waId)`). Owns the chat state in DO storage and the alarm. Binds Workers AI and the WhatsApp secrets, builds the Effect services, and runs the logic from `bot.ts`. Storage and AI calls need Alchemy's `RuntimeContext`; `run()` captures it per call and provides it.
+- `src/bot.ts`: **all behaviour**, pure Effect over services, fully tested:
+  - `receiveMessage`: dedupe → guide-takeover check → reactions/unsupported ignored → voice notes get a fixed reply → otherwise the LLM decides `{category, reply}` → `emergency` is sent at once, everything else is added to `pending` and a reply time is planned (random delay per category, bundling gap, quiet hours).
+  - `sendDueReply`: runs from the alarm. Drops the reply if the guide answered meanwhile; one waiting message reuses its stored decision, several are re-judged together in one LLM call; chit-chat cooldown; shows "typing…" then sends.
+  - `receiveGuideEcho`: sets `guideRepliedAt` and clears pending.
+  - `BotSettings` is a `Context.Reference` defaulting to `SETTINGS`; tests override it.
+- `src/schedule.ts`: pure helpers for delays, quiet hours (IANA time zones via `Intl`), typing duration.
+- `src/tourInfo.ts`: the guide's tour data (`TOUR_INFO`, `GUIDE_NAME`) and all behaviour settings (`SETTINGS`). This is the main place the guide edits.
+- `src/services/`: Effect services, each a `Context.Service` with a `make…` constructor:
+  - `WhatsApp`: Cloud API `sendText`, `markRead`, `showTyping`.
+  - `Assistant`: the system prompt and LLM call; output is parsed and validated with Schema.
+  - `ChatStore`: get/set `ChatState` per chat (DO storage in production, in-memory KV in tests).
+  - `Timer`: `wakeAt` (DO alarm) and `pause` (for "typing…").
+- `src/domain/`: Schemas and types: webhook payload, `Decision` (categories `tour_question`, `chitchat`, `needs_guide`, `emergency`), `ChatState` (history, dedupe IDs, cooldown/takeover timestamps, `pending`, `replyAt`), tagged errors.
+- `src/resources.ts`: the Workers AI model ID.
+
+## Configuration
+
+- **Secrets** (`.env`, see `.env.example`, never commit `.env`): `WHATSAPP_TOKEN`, `PHONE_NUMBER_ID`, `APP_SECRET`, `VERIFY_TOKEN`, optional `GRAPH_VERSION`. Read with `effect/Config`; Alchemy binds them as Worker secrets at deploy.
+- **Behaviour**: `SETTINGS` in `src/tourInfo.ts` (reply delays per category, bundling gap, quiet hours incl. time zone, typing indicator, takeover and cooldown minutes, history length). Changing it needs a redeploy.
+- **Prompt and tone**: `systemPrompt` in `src/services/Assistant.ts`. The bot writes in first person as the guide but must never deny being an automatic assistant when asked directly. Keep that rule.
+
+## Conventions
+
+- Effect everywhere: `Effect.fn` for named functions, tagged errors in the error channel, `Redacted` for secrets, branded IDs (`WaId`, `MessageId`), everything external decoded with `effect/Schema`.
+- Keep `bot.ts` free of Cloudflare specifics; put platform glue in `ChatRoom.ts` / `worker.ts` and behaviour in `bot.ts` with tests in `test/bot.test.ts`. Use `TestClock` for time and the harness's fake `Timer`.
+- Strict TypeScript (`strict`, `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`). Import local files with the `.ts` extension.
+- Stay inside the free tiers: one model call per incoming message (plus one per bundled reply), no extra paid services.
+- **Git**: the owner commits straight to `main`, no pull requests unless asked. Small, descriptive commits.
+- Customer-facing text is English; the README and messages to the owner are German.
