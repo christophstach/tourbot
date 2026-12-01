@@ -31,6 +31,8 @@ export const contacts = sqliteTable("contacts", {
   chitchatRepliedAt: integer("chitchat_replied_at"),
   /** When the waiting reply goes out; null when nothing waits. */
   replyAt: integer("reply_at"),
+  /** When the customer last wrote. */
+  lastMessageAt: integer("last_message_at"),
   createdAt: createdAt(),
 })
 

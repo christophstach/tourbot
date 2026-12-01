@@ -5,7 +5,7 @@ import { HttpServerRequest } from "effect/http/HttpServerRequest"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
 import * as Option from "effect/Option"
 import * as Redacted from "effect/Redacted"
-import { type WebhookItem, webhookItems } from "./bot.ts"
+import { lineItems, type WebhookItem, webhookItems } from "./bot.ts"
 import { ChatRoom } from "./ChatRoom.ts"
 import { decodeLineWebhook, lineMessages } from "./domain/Line.ts"
 import { decodeWebhookPayload } from "./domain/WhatsApp.ts"
@@ -37,8 +37,11 @@ export default Cloudflare.Worker(
             const room = rooms.getByName(item.chat)
             if (item._tag === "Message") return room.receive(item.message)
             if (item._tag === "GuideEcho") return room.guideEcho(item.chat)
-            if (item._tag === "ContactCommand") return room.contactCommand(item.chat, item.action, item.admin)
-            return room.contactHelp(item.chat)
+            if (item._tag === "ContactCommand") {
+              return room.contactCommand(item.chat, item.action, item.admin, item.replyToken)
+            }
+            if (item._tag === "ContactRecent") return room.contactRecent(item.chat, item.replyToken)
+            return room.contactHelp(item.chat, item.replyToken)
           },
           { discard: true },
         ).pipe(Effect.catchCause((cause) => Effect.logError("forwarding to chat failed", cause))),
@@ -66,13 +69,7 @@ export default Cloudflare.Worker(
             yield* Effect.logWarning("ignoring LINE webhook with unexpected shape")
             return HttpServerResponse.text("OK")
           }
-          yield* forward(
-            lineMessages(payload.value).map((message): WebhookItem => ({
-              _tag: "Message",
-              chat: message.chat,
-              message,
-            })),
-          )
+          yield* forward(lineItems(lineMessages(payload.value)))
           return HttpServerResponse.text("OK")
         }
 

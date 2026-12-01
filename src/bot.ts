@@ -6,7 +6,7 @@ import type { ChatState, PendingMessage, Turn } from "./domain/ChatState.ts"
 import type { Category, Decision } from "./domain/Decision.ts"
 import { asChatId, type ChatId, channelOf, type CustomerInput, type InboundMessage } from "./domain/Chat.ts"
 import type { MessengerError, StoreError } from "./domain/Errors.ts"
-import { type IncomingMessage, toInbound, type WebhookPayload } from "./domain/WhatsApp.ts"
+import { toInbound, type WebhookPayload } from "./domain/WhatsApp.ts"
 import {
   botMayAnswer,
   type ContactAction,
@@ -161,6 +161,7 @@ const answering = (message: InboundMessage): Pick<PendingMessage, "id" | "replyT
  */
 export const receiveMessage = Effect.fn("Bot.receiveMessage")(function* (message: InboundMessage) {
   const assistant = yield* Assistant
+  const messenger = yield* Messenger
   const store = yield* ChatStore
   const timer = yield* Timer
   const settings = yield* BotSettings
@@ -172,10 +173,20 @@ export const receiveMessage = Effect.fn("Bot.receiveMessage")(function* (message
   // Meta may deliver the same message twice; remembering its ID makes handling idempotent.
   let state: ChatState = {
     ...previous,
+    lastMessageAt: now,
     recentMessageIds: [...previous.recentMessageIds, message.id].slice(-REMEMBERED_MESSAGE_IDS),
     newMessageIds: [...previous.newMessageIds, message.id],
   }
   const save = (result: Outcome) => store.set(message.chat, state).pipe(Effect.as(result))
+
+  // Remember the customer's name once (LINE tells it), so the guide's "recent" list is readable.
+  if (state.name === null) {
+    const name = yield* messenger.displayName(message.chat).pipe(
+      Effect.tapError((error) => Effect.logWarning("display name lookup failed", error)),
+      Effect.orElseSucceed(() => undefined),
+    )
+    if (name !== undefined) state = { ...state, name }
+  }
 
   // Friends, family, anyone not a customer: the bot never answers, not even with blue ticks.
   if (!botMayAnswer(message.chat, state.contact ?? "none", settings.contacts)) {
@@ -351,6 +362,7 @@ export const receiveContactCommand = Effect.fn("Bot.receiveContactCommand")(func
   target: ChatId,
   action: ContactAction,
   admin: ChatId,
+  replyToken?: string,
 ) {
   const store = yield* ChatStore
   const messenger = yield* Messenger
@@ -368,14 +380,41 @@ export const receiveContactCommand = Effect.fn("Bot.receiveContactCommand")(func
   const next =
     mark === "ignored" ? { ...state, contact: mark, pending: [], replyAt: null } : { ...state, contact: mark }
   if (action !== "status") yield* store.set(target, next)
-  yield* messenger.sendText(admin, describeMark(target, botMayAnswer(target, mark, settings.contacts), mark))
+  const who = state.name === null ? "" : `${state.name} `
+  yield* messenger.sendText(
+    admin,
+    `${who}${describeMark(target, botMayAnswer(target, mark, settings.contacts), mark)}`,
+    replyToken,
+  )
   return outcome("contact_command")
 })
 
 /** An admin sent something that isn't a command: answer with the command list. */
-export const sendContactHelp = Effect.fn("Bot.sendContactHelp")(function* (admin: ChatId) {
+export const sendContactHelp = Effect.fn("Bot.sendContactHelp")(function* (admin: ChatId, replyToken?: string) {
   const messenger = yield* Messenger
-  yield* messenger.sendText(admin, HELP_TEXT)
+  yield* messenger.sendText(admin, HELP_TEXT, replyToken)
+  return outcome("contact_command")
+})
+
+/** How many chats the "recent" command lists. */
+const RECENT_CHATS = 10
+
+/** The admin asked for "recent": the latest chats with name and ID, ready to copy into a command. */
+export const sendRecentChats = Effect.fn("Bot.sendRecentChats")(function* (admin: ChatId, replyToken?: string) {
+  const store = yield* ChatStore
+  const messenger = yield* Messenger
+  const settings = yield* BotSettings
+  const chats = yield* store.recent(RECENT_CHATS)
+  const lines = chats.map((item) => {
+    const id = channelOf(item.chat) === "line" ? item.chat : `+${item.chat}`
+    const quiet = botMayAnswer(item.chat, item.contact ?? "none", settings.contacts) ? "" : " (bot quiet)"
+    return `${item.name ?? (channelOf(item.chat) === "line" ? "LINE" : "WhatsApp")}${quiet}\n${id}`
+  })
+  yield* messenger.sendText(
+    admin,
+    lines.length === 0 ? "No chats yet." : `Latest chats:\n\n${lines.join("\n\n")}`,
+    replyToken,
+  )
   return outcome("contact_command")
 })
 
@@ -395,15 +434,26 @@ export const safely = <R>(
 export type WebhookItem =
   | { readonly _tag: "Message"; readonly chat: ChatId; readonly message: InboundMessage }
   | { readonly _tag: "GuideEcho"; readonly chat: ChatId }
-  | { readonly _tag: "ContactCommand"; readonly chat: ChatId; readonly action: ContactAction; readonly admin: ChatId }
-  | { readonly _tag: "ContactHelp"; readonly chat: ChatId }
+  | {
+      readonly _tag: "ContactCommand"
+      readonly chat: ChatId
+      readonly action: ContactAction
+      readonly admin: ChatId
+      readonly replyToken: string | undefined
+    }
+  | { readonly _tag: "ContactRecent"; readonly chat: ChatId; readonly replyToken: string | undefined }
+  | { readonly _tag: "ContactHelp"; readonly chat: ChatId; readonly replyToken: string | undefined }
 
-/** Messages from an admin number are commands, never customer messages. */
-const fromAdmin = (message: IncomingMessage): WebhookItem => {
-  const command: ContactCommand = message.text === undefined ? { _tag: "Help" } : parseContactCommand(message.text.body)
-  return command._tag === "Contact"
-    ? { _tag: "ContactCommand", chat: asChatId(command.chat), action: command.action, admin: asChatId(message.from) }
-    : { _tag: "ContactHelp", chat: asChatId(message.from) }
+/**
+ * Messages from an admin number or admin LINE account are commands, never customer messages.
+ * A command about a chat runs in that chat; "recent" and help run in the admin's own chat.
+ */
+const fromAdmin = (admin: ChatId, text: string | undefined, replyToken: string | undefined): WebhookItem => {
+  const command: ContactCommand = text === undefined ? { _tag: "Help" } : parseContactCommand(text)
+  if (command._tag === "Contact") {
+    return { _tag: "ContactCommand", chat: asChatId(command.chat), action: command.action, admin, replyToken }
+  }
+  return { _tag: command._tag === "Recent" ? "ContactRecent" : "ContactHelp", chat: admin, replyToken }
 }
 
 /** Splits a webhook into per-chat items, so each chat's Durable Object handles its own. */
@@ -416,10 +466,21 @@ export const webhookItems = (payload: WebhookPayload, settings: Settings = SETTI
       if (change.field === "messages") {
         return (change.value.messages ?? []).map((message): WebhookItem =>
           isAdmin(message.from, settings.contacts)
-            ? fromAdmin(message)
+            ? fromAdmin(asChatId(message.from), message.text?.body, undefined)
             : { _tag: "Message", chat: asChatId(message.from), message: toInbound(message) },
         )
       }
       return []
     }),
+  )
+
+/** Turns LINE customer messages into per-chat items; messages from `contacts.adminLineIds` are commands. */
+export const lineItems = (
+  messages: ReadonlyArray<InboundMessage>,
+  settings: Settings = SETTINGS,
+): ReadonlyArray<WebhookItem> =>
+  messages.map((message): WebhookItem =>
+    isAdmin(message.chat, settings.contacts)
+      ? fromAdmin(message.chat, message.input._tag === "Text" ? message.input.text : undefined, message.replyToken)
+      : { _tag: "Message", chat: message.chat, message },
   )

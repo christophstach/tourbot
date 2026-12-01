@@ -85,6 +85,12 @@ export interface Settings {
      * because only customers have it. Entries in `ignore`/`allow` for LINE look like "line:U1234…".
      */
     readonly lineMode: "ignore_list" | "allow_list"
+    /**
+     * Your own LINE account(s), as LINE user IDs ("U" + 32 characters). Messages from these to your
+     * Official Account are commands, never answered by the AI. Find your ID in the LINE Developers
+     * Console → your channel → Basic settings → "Your user ID".
+     */
+    readonly adminLineIds: ReadonlyArray<string>
     /** Your other phone(s). Messages from these are commands (ignore / allow / reset / status), never answered by the AI. */
     readonly adminNumbers: ReadonlyArray<string>
   }
@@ -164,6 +170,7 @@ export const SETTINGS: Settings = {
     ignore: [],
     allow: [],
     adminNumbers: [],
+    adminLineIds: [],
   },
 
   /**

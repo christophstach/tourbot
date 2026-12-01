@@ -11,6 +11,7 @@ import {
   receiveMessage,
   safely,
   sendContactHelp,
+  sendRecentChats,
   sendDueReply,
 } from "./bot.ts"
 import type { ContactAction } from "./contacts.ts"
@@ -73,6 +74,7 @@ export class ChatRoom extends Cloudflare.DurableObject<ChatRoom>()(
       })
       const store: ChatStoreShape = {
         get: db.get,
+        recent: db.recent,
         // Remember whose chat this is, so the alarm knows whom to answer.
         set: (chat, chatState) =>
           db.set(chat, chatState).pipe(Effect.andThen(local(state.storage.put(CHAT_KEY, chat)))),
@@ -100,9 +102,10 @@ export class ChatRoom extends Cloudflare.DurableObject<ChatRoom>()(
     return Effect.succeed({
       receive: (message: InboundMessage) => run(safely(receiveMessage(message))),
       guideEcho: (chat: ChatId) => run(safely(receiveGuideEcho(chat))),
-      contactCommand: (chat: ChatId, action: ContactAction, admin: ChatId) =>
-        run(safely(receiveContactCommand(chat, action, admin))),
-      contactHelp: (admin: ChatId) => run(safely(sendContactHelp(admin))),
+      contactCommand: (chat: ChatId, action: ContactAction, admin: ChatId, replyToken: string | undefined) =>
+        run(safely(receiveContactCommand(chat, action, admin, replyToken))),
+      contactRecent: (admin: ChatId, replyToken: string | undefined) => run(safely(sendRecentChats(admin, replyToken))),
+      contactHelp: (admin: ChatId, replyToken: string | undefined) => run(safely(sendContactHelp(admin, replyToken))),
       alarm: () =>
         Effect.gen(function* () {
           const chat = yield* state.storage.get<ChatId>(CHAT_KEY)

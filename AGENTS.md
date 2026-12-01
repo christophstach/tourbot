@@ -39,8 +39,9 @@ LINE webhook (/line)   ──┴► worker.ts ──► ChatRoom (Durable Object
   - `receiveMessage`: dedupe → guide-takeover check → reactions/unsupported ignored → voice notes get a fixed reply → otherwise the LLM decides `{category, reply}` → `emergency` is sent at once, everything else is added to `pending` and a reply time is planned (random delay per category, bundling gap, quiet hours; LINE chats use `SETTINGS.line` delays so the free reply token is still valid).
   - `sendDueReply`: runs from the alarm. Drops the reply if the guide answered meanwhile; one waiting message reuses its stored decision, several are re-judged together in one LLM call; chit-chat cooldown; at most one emoji reaction per round per `SETTINGS.reactions.rules` (each pending message keeps the model's emoji; the rule listed first wins, see `pickReaction`; a rule with `text: false` means reaction only; `neverOn` categories never get one); shows "typing…" then sends (LINE: reply token if younger than `line.replyTokenSeconds`, else push; a rejected token falls back to push). LINE has no reactions (`messenger.canReact`): the text still goes out, and a reaction-only rule means silence.
   - `receiveGuideEcho`: sets `guideRepliedAt` and clears pending. WhatsApp only: LINE does not report the guide's own replies from the Official Account Manager.
-  - `receiveContactCommand` / `sendContactHelp`: admin commands (`ignore|allow|reset|status <number or line:U…>`, always sent from a WhatsApp admin number) mark a chat in its own state (`contact`), then confirm to the admin.
-  - `webhookItems(payload, settings)`: splits a webhook into per-chat items; messages from `contacts.adminNumbers` become `ContactCommand`/`ContactHelp` items and never reach the AI.
+  - `receiveContactCommand` / `sendContactHelp` / `sendRecentChats`: admin commands (`ignore|allow|reset|status <number or line:U…>`, `recent`) from `contacts.adminNumbers` (WhatsApp) or `contacts.adminLineIds` (LINE). Contact commands mark a chat in its own state (`contact`) and run in that chat's DO; `recent` and help run in the admin's DO. Confirmations to a LINE admin use the command's reply token (free).
+  - `receiveMessage` also stores the customer's LINE display name once (`messenger.displayName`) and `lastMessageAt`, for the `recent` list.
+  - `webhookItems(payload, settings)` (WhatsApp) and `lineItems(messages, settings)` (LINE): split a webhook into per-chat items; admin messages become `ContactCommand`/`ContactRecent`/`ContactHelp` items and never reach the AI.
   - `BotSettings` is a `Context.Reference` defaulting to `SETTINGS`; tests override it.
 - `src/contacts.ts`: pure helpers: number normalization, command parsing, `botMayAnswer` (a command mark beats the lists; WhatsApp uses `contacts.mode`, default `allow_list`; LINE uses `contacts.lineMode`, default `ignore_list`, since only customers write to an Official Account).
 - `src/schedule.ts`: pure helpers for delays, quiet hours (IANA time zones via `Intl`), typing duration.
@@ -83,7 +84,7 @@ The guide may run the bot on a number that stays in the WhatsApp Business app vi
 - Every one-to-one chat reaches the webhook, including family and friends. `receiveMessage` checks `botMayAnswer` before anything else; an ignored chat gets no reply, no reaction and no read receipt. Never weaken this check.
 - Group chats are not delivered to the Cloud API webhook, so the bot never acts in groups.
 - The guide's own messages arrive as `smb_message_echoes` and pause the bot in that chat (`humanTakeoverMinutes`).
-- Admin commands come from a _different_ number (`contacts.adminNumbers`); the guide can't message their own business number.
+- Admin commands come from a _different_ number (`contacts.adminNumbers`); the guide can't message their own business number. On LINE, the guide's personal LINE account (`contacts.adminLineIds`) messages the Official Account instead.
 
 ## Conventions
 

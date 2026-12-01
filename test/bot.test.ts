@@ -7,9 +7,11 @@ import {
   BotSettings,
   receiveContactCommand,
   receiveGuideEcho,
+  lineItems,
   receiveMessage,
   safely,
   sendDueReply,
+  sendRecentChats,
   webhookItems,
 } from "../src/bot.ts"
 import type { Decision } from "../src/domain/Decision.ts"
@@ -78,6 +80,7 @@ const makeHarness = (
             push: (userId, text) => Effect.sync(() => void line.push(`push:${userId}:${text}`)),
             showLoading: (userId, seconds) => Effect.sync(() => void line.push(`loading:${userId}:${seconds}`)),
             markRead: (token) => Effect.sync(() => void line.push(`read:${token}`)),
+            displayName: () => Effect.succeed("Amy Chen"),
           },
         }),
       ),
@@ -108,6 +111,9 @@ const makeHarness = (
     echo: (chat: string) => provide(safely(receiveGuideEcho(waId(chat)))),
     command: (chat: string, action: "ignore" | "allow" | "reset" | "status", admin: string) =>
       provide(safely(receiveContactCommand(waId(chat), action, waId(admin)))),
+    lineCommand: (chat: string, action: "ignore" | "allow" | "reset" | "status", admin: string, replyToken: string) =>
+      provide(safely(receiveContactCommand(waId(chat), action, waId(admin), replyToken))),
+    recent: (admin: string, replyToken?: string) => provide(safely(sendRecentChats(waId(admin), replyToken))),
     failSendsFromNowOn: () => {
       failSends = true
     },
@@ -691,6 +697,59 @@ describe("LINE", () => {
       yield* h.command(LINE_CHAT, "ignore", "491")
       expect(h.sent.at(-1)?.text).toBe(`${LINE_CHAT}: bot stays QUIET (marked ignored)`)
       expect(yield* h.receive(yield* lineText("l1", "hi"))).toBe("ignored_contact")
+    }),
+  )
+})
+
+describe("LINE admin commands", () => {
+  const ADMIN_USER = "Uffffffffffffffffffffffffffffff01"
+  const ADMIN_CHAT = `line:${ADMIN_USER}`
+  const admin = withContacts({ adminLineIds: [ADMIN_USER] })
+
+  const adminText = (id: string, body: string) =>
+    lineEvent({
+      type: "message",
+      replyToken: `rt-${id}`,
+      source: { type: "user", userId: ADMIN_USER },
+      message: { id, type: "text", text: body },
+    })
+
+  it.effect("turns messages from the admin LINE account into commands, never AI messages", () =>
+    Effect.gen(function* () {
+      const items = lineItems(
+        [
+          ...(yield* adminText("a1", "recent")),
+          ...(yield* adminText("a2", `ignore line:${LINE_USER}`)),
+          ...(yield* adminText("a3", "hello?")),
+          yield* lineText("c1", "hi"),
+        ],
+        admin,
+      )
+      expect(items.map((item) => [item._tag, item.chat])).toEqual([
+        ["ContactRecent", ADMIN_CHAT],
+        ["ContactCommand", LINE_CHAT],
+        ["ContactHelp", ADMIN_CHAT],
+        ["Message", LINE_CHAT],
+      ])
+      expect(items[1]).toMatchObject({ action: "ignore", admin: ADMIN_CHAT, replyToken: "rt-a2" })
+    }),
+  )
+
+  it.effect("lists the latest chats with name and ID, and confirms commands with a free reply", () =>
+    Effect.gen(function* () {
+      const h = makeHarness(reply({ category: "tour_question", reply: "x" }), admin)
+      yield* h.receive(yield* text("w1", "16265550101", "Where do we meet?"))
+      yield* TestClock.setTime(MIN)
+      yield* h.receive(yield* lineText("l1", "我們幾點集合？"))
+
+      yield* h.recent(ADMIN_CHAT, "rt-r1")
+      expect(h.line.at(-1)).toBe(`reply:rt-r1:Latest chats:\n\nAmy Chen\n${LINE_CHAT}\n\nWhatsApp\n+16265550101`)
+
+      yield* h.lineCommand(LINE_CHAT, "ignore", ADMIN_CHAT, "rt-c1")
+      expect(h.line.at(-1)).toBe(`reply:rt-c1:Amy Chen ${LINE_CHAT}: bot stays QUIET (marked ignored)`)
+      yield* h.recent(ADMIN_CHAT)
+      expect(h.line.at(-1)).toContain("Amy Chen (bot quiet)")
+      expect(parseContactCommand(" Recent ")).toEqual({ _tag: "Recent" })
     }),
   )
 })

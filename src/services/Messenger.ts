@@ -27,6 +27,8 @@ export interface MessengerShape {
   /** Sends a text. On LINE, a fresh `replyToken` makes it a free reply instead of a push message. */
   readonly sendText: (chat: ChatId, text: string, replyToken?: string) => Effect.Effect<void, MessengerError>
   readonly react: (chat: ChatId, messageId: MessageId, emoji: string) => Effect.Effect<void, MessengerError>
+  /** The customer's display name, where the channel tells it (LINE); undefined otherwise. */
+  readonly displayName: (chat: ChatId) => Effect.Effect<string | undefined, MessengerError>
 }
 
 export class Messenger extends Context.Service<Messenger, MessengerShape>()("tourbot/Messenger") {}
@@ -78,5 +80,8 @@ export const makeMessenger = (channels: {
       }
       return whatsApp === undefined ? notConfigured("whatsapp") : whatsApp.react(chat, messageId, emoji)
     },
+
+    displayName: (chat) =>
+      channelOf(chat) === "line" && line !== undefined ? line.displayName(lineUserId(chat)) : Effect.succeed(undefined),
   }
 }

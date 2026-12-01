@@ -1,10 +1,10 @@
-import { and, desc, eq, lt, notInArray, sql } from "drizzle-orm"
+import { and, desc, eq, isNotNull, lt, notInArray, sql } from "drizzle-orm"
 import type { BaseSQLiteDatabase } from "drizzle-orm/sqlite-core"
 import * as Effect from "effect/Effect"
 import type { ChatState, PendingMessage, Turn } from "../domain/ChatState.ts"
 import { emptyChatState } from "../domain/ChatState.ts"
 import { StoreError } from "../domain/Errors.ts"
-import { asMessageId, type ChatId, channelOf } from "../domain/Chat.ts"
+import { asChatId, asMessageId, type ChatId, channelOf } from "../domain/Chat.ts"
 import type { ChatStoreShape } from "../services/ChatStore.ts"
 import * as schema from "./schema.ts"
 
@@ -76,6 +76,8 @@ export const makeDbChatStore = (db: Db, options: { readonly historyTurns: number
         guideRepliedAt: contact.guideRepliedAt,
         replyAt: contact.replyAt,
         contact: contact.status,
+        name: contact.name,
+        lastMessageAt: contact.lastMessageAt,
         pending: pending.map(toPendingMessage),
       }
     }),
@@ -87,6 +89,8 @@ export const makeDbChatStore = (db: Db, options: { readonly historyTurns: number
         guideRepliedAt: state.guideRepliedAt,
         chitchatRepliedAt: state.chitchatRepliedAt,
         replyAt: state.replyAt,
+        name: state.name,
+        lastMessageAt: state.lastMessageAt,
       }
       await db
         .insert(schema.contacts)
@@ -146,5 +150,17 @@ export const makeDbChatStore = (db: Db, options: { readonly historyTurns: number
           .onConflictDoNothing()
           .run()
       }
+    }),
+
+  recent: (limit) =>
+    query(async () => {
+      const rows = await db
+        .select({ chat: schema.contacts.chatId, name: schema.contacts.name, contact: schema.contacts.status })
+        .from(schema.contacts)
+        .where(isNotNull(schema.contacts.lastMessageAt))
+        .orderBy(desc(schema.contacts.lastMessageAt))
+        .limit(limit)
+        .all()
+      return rows.map((row) => ({ chat: asChatId(row.chat), name: row.name, contact: row.contact }))
     }),
 })

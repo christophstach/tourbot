@@ -6,6 +6,7 @@ CREATE TABLE `contacts` (
 	`guide_replied_at` integer,
 	`chitchat_replied_at` integer,
 	`reply_at` integer,
+	`last_message_at` integer,
 	`created_at` integer DEFAULT (unixepoch() * 1000) NOT NULL
 );
 --> statement-breakpoint

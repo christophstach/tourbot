@@ -45,6 +45,10 @@ export interface ChatState {
   /** Messages not answered yet, oldest first. */
   readonly pending: ReadonlyArray<PendingMessage>
   readonly contact?: ContactStatus
+  /** The customer's name, where the channel tells it (LINE display name). */
+  readonly name: string | null
+  /** When the customer last wrote (for the guide's "recent" list). */
+  readonly lastMessageAt: number | null
   /** When the delayed reply goes out; null when nothing is waiting. */
   readonly replyAt: number | null
   /** Turns added in this step, to be appended to the stored history. */
@@ -60,6 +64,8 @@ export const emptyChatState: ChatState = {
   guideRepliedAt: null,
   pending: [],
   replyAt: null,
+  name: null,
+  lastMessageAt: null,
   newTurns: [],
   newMessageIds: [],
 }

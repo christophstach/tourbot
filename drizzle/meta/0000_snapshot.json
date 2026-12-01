@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "f6b50694-5336-46d9-9892-ce33d6b1b103",
+  "id": "9270c8d8-fd69-4dce-8d0c-3b0b953356d5",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "tables": {
     "contacts": {
@@ -53,6 +53,13 @@
         },
         "reply_at": {
           "name": "reply_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "last_message_at": {
+          "name": "last_message_at",
           "type": "integer",
           "primaryKey": false,
           "notNull": false,

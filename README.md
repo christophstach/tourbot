@@ -127,11 +127,18 @@ Dafür brauchst du einen **LINE Official Account** (kostenlos), nicht dein priva
 **Was auf LINE anders ist** (Grenzen der LINE-API, ehrlich gesagt):
 
 - **Keine Emoji-Reaktionen.** Bots können auf LINE nicht auf Nachrichten reagieren. Wo der Bot auf WhatsApp ❤️ plus Text schickt, schickt er auf LINE nur den Text. Wo er auf WhatsApp nur 👍 geben würde („ok, bis morgen“), schreibt er auf LINE gar nichts.
-- **Deine eigenen Antworten bemerkt er nicht.** Was du im Official Account Manager selbst schreibst, meldet LINE dem Bot nicht. Die 3-Stunden-Pause nach deiner Antwort gibt es auf LINE also nicht, und er kann eine wartende Antwort nicht zurückhalten. Wenn du einen Chat selbst übernehmen willst: `ignore line:U…` von deiner Admin-Nummer (die LINE-ID steht in den `NEEDS_GUIDE`-Logzeilen und in der Datenbank-Tabelle `contacts`).
+- **Deine eigenen Antworten bemerkt er nicht.** Was du im Official Account Manager selbst schreibst, meldet LINE dem Bot nicht. Die 3-Stunden-Pause nach deiner Antwort gibt es auf LINE also nicht, und er kann eine wartende Antwort nicht zurückhalten. Wenn du einen Chat selbst übernehmen willst, schick `ignore line:U…` von deinem Admin-LINE-Konto (siehe unten).
 - **Schnellere Antworten.** Eine Antwort innerhalb von ca. 1 Minute ist gratis (Reply-Token). Darum antwortet der Bot auf LINE standardmäßig nach 12–27 Sekunden statt nach Minuten (`SETTINGS.line`). Längere Wartezeiten und Antworten nach der Nachtruhe gehen als Push-Nachricht raus und zählen gegen dein monatliches Freikontingent. Ist das aufgebraucht, kommen diese Antworten nicht an.
 - **„schreibt…“** gibt es als Ladeanimation (die drei Punkte), **„gelesen“** nur mit eingeschaltetem Chat (siehe oben).
 - **Gruppen** ignoriert der Bot auf LINE, genau wie auf WhatsApp. Er antwortet nur in Einzelchats.
 - **Sprachnachrichten** bekommen dieselbe feste englische Bitte, es zu tippen.
+- **Befehle von deinem eigenen LINE:** Trag deine LINE-User-ID in `contacts.adminLineIds` ein (LINE Developers Console → dein Kanal → Basic settings → „Your user ID“, beginnt mit `U`). Füg dann deinen Official Account mit deinem privaten LINE als Freund hinzu und schreib ihm:
+  - `recent`: die letzten 10 Chats mit Namen (LINE-Anzeigename) und ID zum Kopieren
+  - `ignore line:U…`, `allow line:U…`, `reset line:U…`, `status line:U…`: wie bei WhatsApp
+  - alles andere: die Befehlsliste. Nachrichten von deinem Admin-Konto gehen nie an die KI.
+
+  Die Bestätigung kommt als kostenlose Antwort. So geht alles auch ganz ohne WhatsApp.
+
 - Wer deinem Official Account schreibt, ist ein Kunde. Deshalb antwortet der Bot auf LINE standardmäßig **allen** (`contacts.lineMode: "ignore_list"`), auch wenn WhatsApp auf `allow_list` steht.
 
 ## Datenbank
@@ -168,6 +175,7 @@ So stellst du ein, wem er antwortet (`contacts` in `src/tourInfo.ts`):
   - `reset +49 151 2345678`: zurück zur Einstellung aus `SETTINGS`
   - `status +49 151 2345678`: zeigt, wie die Nummer behandelt wird
   - für LINE-Chats dieselben Befehle mit der LINE-ID statt der Nummer, z. B. `ignore line:U4af49806…`
+  - `recent`: die letzten 10 Chats mit Name und ID
 
   Der Bot bestätigt jeden Befehl. Andere Nachrichten von dieser Nummer beantwortet er mit der Befehlsliste, nie mit der KI.
 

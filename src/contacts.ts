@@ -9,6 +9,7 @@ export type ContactAction = "ignore" | "allow" | "reset" | "status"
 /** A command the guide sent from one of `contacts.adminNumbers`. */
 export type ContactCommand =
   | { readonly _tag: "Contact"; readonly action: ContactAction; readonly chat: string }
+  | { readonly _tag: "Recent" }
   | { readonly _tag: "Help" }
 
 /** Phone numbers as WhatsApp IDs: digits only, international format, no "+" or leading zeros. */
@@ -29,6 +30,7 @@ const ACTIONS: ReadonlyArray<ContactAction> = ["ignore", "allow", "reset", "stat
  * Anything else from an admin number counts as a request for help.
  */
 export const parseContactCommand = (text: string): ContactCommand => {
+  if (/^\s*(recent|list)\s*$/i.test(text)) return { _tag: "Recent" }
   const match = /^\s*(\w+)\s+(\+?[\d\s()./-]{6,}|line:\s*U[0-9a-f]{32})\s*$/i.exec(text)
   const action = match?.[1]?.toLowerCase()
   const chat = normalizeContact(match?.[2] ?? "")
@@ -36,8 +38,11 @@ export const parseContactCommand = (text: string): ContactCommand => {
   return known !== undefined && chat.length >= 6 ? { _tag: "Contact", action: known, chat } : { _tag: "Help" }
 }
 
-export const isAdmin = (number: string, contacts: Settings["contacts"]): boolean =>
-  contacts.adminNumbers.some((admin) => normalizeNumber(admin) === number)
+/** Whether a chat belongs to the guide: a number in `adminNumbers` or a LINE account in `adminLineIds`. */
+export const isAdmin = (chat: string, contacts: Settings["contacts"]): boolean =>
+  channelOf(chat) === "line"
+    ? contacts.adminLineIds.some((admin) => normalizeContact(`line:${admin.replace(/^\s*line:\s*/i, "")}`) === chat)
+    : contacts.adminNumbers.some((admin) => normalizeNumber(admin) === chat)
 
 /**
  * Whether the bot may answer this chat. A command beats the lists in SETTINGS:
@@ -53,7 +58,8 @@ export const botMayAnswer = (chat: string, mark: ContactMark, contacts: Settings
   return true
 }
 
-export const HELP_TEXT = `Tourbot commands (send from your admin number):
+export const HELP_TEXT = `Tourbot commands (send from your admin number or admin LINE account):
+recent                  → the latest chats with name and ID, to copy into a command
 ignore +49 151 2345678  → bot never answers this number
 allow +49 151 2345678   → bot answers this number (needed in allow_list mode)
 reset +49 151 2345678   → back to the default from SETTINGS
