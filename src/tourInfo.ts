@@ -36,6 +36,14 @@ export interface MinuteRange {
   readonly max: number
 }
 
+export interface ReactionRule {
+  /** What kind of customer message this is for, in plain English (the model reads it). */
+  readonly when: string
+  readonly emoji: string
+  /** true = reaction plus a short text reply, false = only the reaction. */
+  readonly text: boolean
+}
+
 export interface Settings {
   readonly humanTakeoverMinutes: number
   readonly chitchatCooldownMinutes: number
@@ -56,14 +64,16 @@ export interface Settings {
   readonly typingIndicator: boolean
   readonly reactions: {
     readonly enabled: boolean
-    /** Which kinds of messages get a reaction (on the customer's latest message). */
-    readonly reactTo: ReadonlyArray<"tour_question" | "chitchat" | "needs_guide">
-    /** For chit-chat that gets a reaction: "react_only" = emoji, no text; "react_and_text" = emoji plus a short text. */
-    readonly chitchatReply: "react_only" | "react_and_text"
-    /** Emojis the bot may react with; the model picks one that fits. */
-    readonly emojis: ReadonlyArray<string>
-    /** Used when the model suggests none or one that isn't in the list. */
-    readonly fallback: string
+    /**
+     * When to react with which emoji, and whether a text reply follows. The model picks the matching rule.
+     * The order is the priority: in a round with several messages, the bot reacts once,
+     * on the message whose rule comes first (e.g. the photo before the thanks).
+     */
+    readonly rules: ReadonlyArray<ReactionRule>
+    /** Topics that never get a reaction, because an emoji would feel wrong there. */
+    readonly never: string
+    /** Message kinds that never get a reaction, whatever the model says. */
+    readonly neverOn: ReadonlyArray<"tour_question" | "chitchat" | "needs_guide" | "emergency">
   }
 }
 
@@ -102,12 +112,23 @@ export const SETTINGS: Settings = {
   /** Show "typing…" in WhatsApp for a few seconds before each reply. */
   typingIndicator: true,
 
-  /** Emoji reactions on customer messages, like a quick ❤️ on a holiday photo. */
+  /**
+   * Emoji reactions, like yours: at most one per round of messages, on the latest one.
+   * Messages that match no rule get no reaction.
+   */
   reactions: {
     enabled: true,
-    reactTo: ["chitchat"],
-    chitchatReply: "react_and_text",
-    emojis: ["❤️", "😊", "👍", "🙏", "😍", "😂", "🥰", "👏"],
-    fallback: "❤️",
+    rules: [
+      { when: "photos or travel memories", emoji: "❤️", text: true },
+      { when: "jokes or funny stories", emoji: "😂", text: true },
+      { when: "thanks or praise", emoji: "🙏", text: true },
+      {
+        when: 'short updates or acknowledgments that need no answer, like "we\'re at the meeting point" or "ok, see you tomorrow"',
+        emoji: "👍",
+        text: false,
+      },
+    ],
+    never: "complaints, refunds, emergencies, illness or any other serious or sad topic",
+    neverOn: ["needs_guide", "emergency"],
   },
 }

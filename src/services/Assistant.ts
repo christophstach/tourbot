@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect"
 import type { Turn } from "../domain/ChatState.ts"
 import { type Decision, decodeDecisionJson, decodeModelOutput, modelOutputText } from "../domain/Decision.ts"
 import { AssistantError } from "../domain/Errors.ts"
-import { GUIDE_NAME, SETTINGS, TOUR_INFO } from "../tourInfo.ts"
+import { GUIDE_NAME, SETTINGS, type Settings, TOUR_INFO } from "../tourInfo.ts"
 
 export interface AssistantShape {
   readonly decide: (history: ReadonlyArray<Turn>, message: string) => Effect.Effect<Decision, AssistantError>
@@ -19,10 +19,18 @@ export interface ChatMessage {
 /** Any chat model: takes messages, returns the model's raw output. */
 export type Generate = (messages: ReadonlyArray<ChatMessage>) => Effect.Effect<unknown, unknown>
 
+/** Tells the model when to react with which emoji, straight from SETTINGS.reactions. */
+export const reactionGuide = (reactions: Settings["reactions"]): string =>
+  reactions.enabled && reactions.rules.length > 0
+    ? `optionally ONE emoji reaction, only if the message clearly fits one of these: ${reactions.rules
+        .map((rule) => `${rule.when} → "${rule.emoji}"`)
+        .join("; ")}. Never react to ${reactions.never}. Otherwise leave "reaction" out.`
+    : "leave it out."
+
 export const systemPrompt = (
   guideName: string,
   tourInfo: string,
-  reactionEmojis: ReadonlyArray<string> = SETTINGS.reactions.emojis,
+  reactions: Settings["reactions"] = SETTINGS.reactions,
 ): string =>
   `You write WhatsApp replies as ${guideName}, a tour guide, in their own voice, on their business number.
 Customers are friendly and often share personal things: holiday photos, family news, travel stories, jokes. ${guideName} wants to stay warm and polite without replying personally to all of it.
@@ -40,13 +48,14 @@ Sort the latest customer message into exactly one category (if several messages 
 
 Write the reply:
 - Always reply in the customer's language.
+- If several messages arrive together, write ONE reply that briefly acknowledges all of them.
 - Warm, upbeat, short like a WhatsApp text: 1-3 sentences, at most one emoji.
 - tour_question: answer precisely from tour_info. Never invent times, prices or places.
 - chitchat: a short, kind acknowledgment of what they actually shared. Do not ask questions back; end the thread nicely.
 - needs_guide: say you'll get back to them personally as soon as you can ("I'll get back to you soon"). Never promise a specific time like "tonight". Do not try to resolve it.
 - emergency: tell them to call the emergency number of the country they are in (Europe incl. UK: 112; Japan: 119 ambulance, 110 police; China: 120 ambulance, 110 police; Taiwan: 119 ambulance, 110 police; South Korea: 119 ambulance, 112 police). If the country is unclear, say "call the local emergency number". Add that you'll call or message them as soon as you can.
 - Write in first person as ${guideName} ("I'll...", "my tour"), never about ${guideName} in the third person.
-- reaction: also pick ONE emoji from [${reactionEmojis.join(" ")}] that fits what they shared (e.g. ❤️ for a family photo, 😂 for a joke, 🙏 for thanks). Mainly for chitchat; leave it out when nothing fits.
+- reaction: ${reactionGuide(reactions)}
 - Honesty: if the customer asks whether they are talking to a bot, an AI or a real person, never deny it. Say this is ${guideName}'s automatic assistant and ${guideName} will reply personally soon, and use category "needs_guide".
 
 Respond with ONLY a JSON object and nothing else: {"category": "...", "reply": "...", "reaction": "..."}`

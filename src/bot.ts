@@ -17,7 +17,7 @@ import { Assistant } from "./services/Assistant.ts"
 import { ChatStore } from "./services/ChatStore.ts"
 import { Timer } from "./services/Timer.ts"
 import { WhatsApp } from "./services/WhatsApp.ts"
-import { SETTINGS, type Settings } from "./tourInfo.ts"
+import { type ReactionRule, SETTINGS, type Settings } from "./tourInfo.ts"
 
 /** The behaviour settings. Defaults to `SETTINGS` from tourInfo.ts; tests provide their own. */
 export const BotSettings = Context.Reference<Settings>("tourbot/BotSettings", { defaultValue: () => SETTINGS })
@@ -82,6 +82,31 @@ const mostImportant = (pending: ReadonlyArray<PendingMessage>): Decision =>
     category: "chitchat",
     reply: "",
   })
+
+/**
+ * Which message to react to, and with which rule. Each waiting message keeps the emoji the model
+ * picked for it; the rule listed first wins (on a tie, the later message). Falls back to the combined decision's emoji on the
+ * latest message. Emojis that match no rule mean no reaction.
+ */
+export const pickReaction = (
+  rules: Settings["reactions"]["rules"],
+  pending: ReadonlyArray<PendingMessage>,
+  combinedEmoji: string | undefined,
+): { readonly messageId: PendingMessage["id"]; readonly rule: ReactionRule } | undefined => {
+  const priority = (emoji: string | undefined) => rules.findIndex((rule) => rule.emoji === emoji)
+  let best: { readonly messageId: PendingMessage["id"]; readonly index: number } | undefined
+  for (const item of pending) {
+    const index = priority(item.reaction)
+    if (index !== -1 && (best === undefined || index <= best.index)) best = { messageId: item.id, index }
+  }
+  const last = pending.at(-1)
+  if (best === undefined && last !== undefined) {
+    const index = priority(combinedEmoji)
+    if (index !== -1) best = { messageId: last.id, index }
+  }
+  const rule = best === undefined ? undefined : rules[best.index]
+  return best === undefined || rule === undefined ? undefined : { messageId: best.messageId, rule }
+}
 
 /** Shows "typing…" (or just blue ticks), waits a moment, then sends. */
 const deliver = Effect.fn("Bot.deliver")(function* (to: WaId, lastMessageId: PendingMessage["id"], reply: string) {
@@ -223,28 +248,27 @@ export const sendDueReply = Effect.fn("Bot.sendDueReply")(function* (waId: WaId)
           Effect.orElseSucceed(() => mostImportant(pending)),
         )
 
-  // An emoji reaction on the latest message, like a quick ❤️ from a person.
+  // At most one emoji reaction per round, like a quick ❤️ from a person: on the message
+  // whose rule has the highest priority (photo before story before thanks).
   const reactions = settings.reactions
-  const emoji =
-    decision.reaction !== undefined && reactions.emojis.includes(decision.reaction)
-      ? decision.reaction
-      : reactions.fallback
-  const reacts = reactions.enabled && decision.category !== "emergency" && reactions.reactTo.includes(decision.category)
+  const target = pickReaction(reactions.rules, pending, decision.reaction)
+  const rule = target?.rule
+  const reacts =
+    reactions.enabled && target !== undefined && rule !== undefined && !reactions.neverOn.includes(decision.category)
   if (reacts) {
     // A failed reaction must not block the text reply.
-    yield* whatsApp.react(waId, last.id, emoji).pipe(
+    yield* whatsApp.react(waId, target.messageId, rule.emoji).pipe(
       Effect.tapError((error) => Effect.logWarning("reaction failed", error)),
       Effect.ignore,
     )
   }
-  const reactionTurn: ReadonlyArray<Turn> = reacts ? [{ role: "bot", text: `[reacted with ${emoji}]` }] : []
+  const reactionTurn: ReadonlyArray<Turn> = reacts ? [{ role: "bot", text: `[reacted with ${rule.emoji}]` }] : []
 
-  // Chit-chat: the reaction alone is enough, or the text is still in its cooldown.
-  const chitchatTextSkipped =
-    decision.category === "chitchat" &&
-    ((reacts && reactions.chitchatReply === "react_only") ||
-      isWithin(state.chitchatRepliedAt, settings.chitchatCooldownMinutes, now))
-  if (chitchatTextSkipped) {
+  // No text when the rule says the reaction is enough, or chit-chat is still in its cooldown.
+  const textSkipped =
+    (reacts && !rule.text) ||
+    (decision.category === "chitchat" && isWithin(state.chitchatRepliedAt, settings.chitchatCooldownMinutes, now))
+  if (textSkipped) {
     state = withTurns(done, settings.historyTurns, ...customerTurns, ...reactionTurn)
     return yield* save(reacts ? "reacted" : "chitchat_silent")
   }

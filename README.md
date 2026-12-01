@@ -3,13 +3,13 @@
 Antwortet höflich auf WhatsApp-Nachrichten deiner Kunden und läuft **kostenlos** auf Cloudflare Workers.
 Gebaut mit **Effect**, **Alchemy** (Infrastructure as Effects), **TypeScript 7 / Effect tsgo**, **oxlint** und **oxfmt**.
 
-| Kunde schickt                                | Bot macht                                                                                      |
-| -------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| Tourfrage („Wo treffen wir uns?“)            | Antwortet aus `src/tourInfo.ts`                                                                |
-| Fotos, Geschichten, Danke, Smalltalk         | Passende Emoji-Reaktion plus **eine** kurze, herzliche Antwort, danach 2 h nur noch Reaktionen |
-| Erstattung, Beschwerde, Verlorenes, Unklares | „I'll get back to you personally“ (in deinem Namen), den Rest übernimmst du                    |
-| Emoji-Reaktion                               | Nichts                                                                                         |
-| Sprachnachricht                              | Bittet freundlich, es zu tippen                                                                |
+| Kunde schickt                                | Bot macht                                                                                                                                    |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tourfrage („Wo treffen wir uns?“)            | Antwortet aus `src/tourInfo.ts`                                                                                                              |
+| Fotos, Geschichten, Danke, Smalltalk         | Passende Emoji-Reaktion (❤️ 😂 🙏) plus **eine** kurze, herzliche Antwort, danach 2 h nur noch Reaktionen; „Okay, bis morgen“ bekommt nur 👍 |
+| Erstattung, Beschwerde, Verlorenes, Unklares | „I'll get back to you personally“ (in deinem Namen), den Rest übernimmst du                                                                  |
+| Emoji-Reaktion                               | Nichts                                                                                                                                       |
+| Sprachnachricht                              | Bittet freundlich, es zu tippen                                                                                                              |
 
 Wenn **du selbst** in der WhatsApp-Business-App in einem Chat antwortest, hält sich der Bot dort 3 Stunden raus.
 
@@ -109,7 +109,7 @@ Von einem anderen Handy schreiben: eine Tourfrage, ein Foto, „Ich habe meine T
   - `bundleGapMinutes`: Mindestabstand nach der letzten Nachricht, damit mehrere Nachrichten eine Antwort bekommen
   - `quietHours`: Nachtruhe an/aus, `start`/`end`, `timeZone` (beim Reisen anpassen, z. B. `"Asia/Tokyo"`), `spreadMinutes`
   - `typingIndicator`: „schreibt…“ an/aus
-  - `reactions`: Emoji-Reaktionen an/aus, `reactTo` (welche Nachrichten eine Reaktion bekommen, Standard: Smalltalk), `chitchatReply` (`"react_and_text"` = Emoji plus Text, `"react_only"` = nur Emoji), `emojis` (aus denen die KI passend wählt) und `fallback`
+  - `reactions`: Emoji-Reaktionen an/aus und `rules` (wann welches Emoji, und ob zusätzlich Text kommt). Standard: Fotos ❤️ plus Text, Witze und Geschichten 😂 plus Text, Danke 🙏 plus Text, kurze Infos wie „Okay, bis morgen“ nur 👍. Die Reihenfolge ist die Priorität: Pro Gesprächsrunde gibt es höchstens eine Reaktion, auf die wichtigste Nachricht. `never` und `neverOn`: wo nie reagiert wird (Beschwerden, Erstattungen, Notfälle, Krankheit).
   - `humanTakeoverMinutes`, `chitchatCooldownMinutes`, `historyTurns`
 - **Lokal entwickeln:** `pnpm dev`
 - **Alles entfernen:** `pnpm destroy`

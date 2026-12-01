@@ -91,6 +91,13 @@ const text = (id: string, from: string, body: string) => incoming({ id, from, ty
 
 const reply = (decision: Decision) => () => Effect.succeed(decision)
 
+const fireOne = (h: ReturnType<typeof makeHarness>, id: string, body: string) =>
+  Effect.gen(function* () {
+    yield* h.receive(yield* text(id, "886900", body))
+    yield* TestClock.setTime(h.wakeUps.at(-1) ?? 0)
+    return yield* h.fire("886900")
+  })
+
 // ---------- Bot behaviour ----------
 
 describe("delayed replies", () => {
@@ -210,68 +217,84 @@ describe("delayed replies", () => {
     }),
   )
 
-  it.effect("can react to chit-chat without texting", () =>
+  it.effect("reacts with the matching emoji and also texts, like the guide", () =>
     Effect.gen(function* () {
-      const h = makeHarness(reply({ category: "chitchat", reply: "Haha!", reaction: "😂" }), {
-        ...testSettings,
-        reactions: { ...testSettings.reactions, chitchatReply: "react_only" },
-      })
-      yield* h.receive(yield* text("j1", "886900", "Our driver sang the whole way 😂"))
-      yield* TestClock.setTime(h.wakeUps[0] ?? 0)
-      expect(yield* h.fire("886900")).toBe("reacted")
-      expect(h.reacted).toEqual([{ to: "886900", messageId: "j1", emoji: "😂" }])
-      expect(h.sent).toHaveLength(0)
-    }),
-  )
-
-  it.effect("falls back to the default emoji when the model picks one not in the list", () =>
-    Effect.gen(function* () {
-      const h = makeHarness(reply({ category: "chitchat", reply: "x", reaction: "🦄" }))
-      yield* h.receive(yield* text("j1", "886900", "thank you!"))
-      yield* TestClock.setTime(h.wakeUps[0] ?? 0)
-      yield* h.fire("886900")
-      expect(h.reacted[0]?.emoji).toBe(SETTINGS.reactions.fallback)
-    }),
-  )
-
-  it.effect("by default reacts and texts", () =>
-    Effect.gen(function* () {
-      const h = makeHarness(reply({ category: "chitchat", reply: "What a view!", reaction: "😍" }))
-      yield* h.receive(yield* text("c1", "886900", "Photo of the lake"))
-      yield* TestClock.setTime(h.wakeUps[0] ?? 0)
-      expect(yield* h.fire("886900")).toBe("chitchat")
-      expect(h.reacted.map((r) => r.emoji)).toEqual(["😍"])
+      const h = makeHarness(reply({ category: "chitchat", reply: "What a view!", reaction: "❤️" }))
+      expect(yield* fireOne(h, "c1", "Photo of the lake")).toBe("chitchat")
+      expect(h.reacted).toEqual([{ to: "886900", messageId: "c1", emoji: "❤️" }])
       expect(h.sent.map((m) => m.text)).toEqual(["What a view!"])
     }),
   )
 
-  it.effect("can also react to other kinds of messages", () =>
+  it.effect("only reacts 👍 to acknowledgments, without text", () =>
     Effect.gen(function* () {
-      const settings: Settings = {
-        ...testSettings,
-        reactions: {
-          ...testSettings.reactions,
-          reactTo: ["chitchat", "tour_question"],
-          chitchatReply: "react_and_text",
-        },
-      }
-      const h = makeHarness(
-        (message) =>
-          Effect.succeed<Decision>(
-            message.startsWith("Photo")
-              ? { category: "chitchat", reply: "So pretty!", reaction: "😍" }
-              : { category: "tour_question", reply: "9:00 at the lobby", reaction: "👍" },
-          ),
-        settings,
+      const h = makeHarness(reply({ category: "chitchat", reply: "See you!", reaction: "👍" }))
+      expect(yield* fireOne(h, "a1", "ok, see you tomorrow")).toBe("reacted")
+      expect(h.reacted.map((r) => r.emoji)).toEqual(["👍"])
+      expect(h.sent).toHaveLength(0)
+    }),
+  )
+
+  it.effect("ignores emojis that match no rule", () =>
+    Effect.gen(function* () {
+      const h = makeHarness(reply({ category: "chitchat", reply: "Nice!", reaction: "🦄" }))
+      yield* fireOne(h, "c1", "look at this")
+      expect(h.reacted).toHaveLength(0)
+      expect(h.sent).toHaveLength(1)
+    }),
+  )
+
+  it.effect("never reacts to serious messages, whatever the model says", () =>
+    Effect.gen(function* () {
+      const h = makeHarness(reply({ category: "needs_guide", reply: "I'll get back to you soon.", reaction: "🙏" }))
+      expect(yield* fireOne(h, "n1", "I want a refund")).toBe("needs_guide")
+      expect(h.reacted).toHaveLength(0)
+    }),
+  )
+
+  it.effect("reacts at most once per round of messages", () =>
+    Effect.gen(function* () {
+      const h = makeHarness(reply({ category: "chitchat", reply: "Haha!", reaction: "😂" }))
+      yield* h.receive(yield* text("j1", "886900", "Our driver sang the whole way"))
+      yield* h.receive(yield* text("j2", "886900", "even in the tunnel 😂"))
+      yield* TestClock.setTime(Math.max(...h.wakeUps))
+      yield* h.fire("886900")
+      expect(h.reacted).toEqual([{ to: "886900", messageId: "j2", emoji: "😂" }])
+    }),
+  )
+
+  it.effect("in a mixed round, reacts once on the most personal message and texts once", () =>
+    Effect.gen(function* () {
+      const h = makeHarness((message) =>
+        Effect.succeed<Decision>(
+          message.includes("\n")
+            ? { category: "chitchat", reply: "Thank you, what a lovely photo and story!", reaction: "🙏" }
+            : message.startsWith("Thank")
+              ? { category: "chitchat", reply: "x", reaction: "🙏" }
+              : message.startsWith("[Customer sent a photo]")
+                ? { category: "chitchat", reply: "x", reaction: "❤️" }
+                : { category: "chitchat", reply: "x", reaction: "😂" },
+        ),
       )
-      yield* h.receive(yield* text("c1", "886900", "Photo of the lake"))
-      yield* TestClock.setTime(h.wakeUps.at(-1) ?? 0)
-      expect(yield* h.fire("886900")).toBe("chitchat")
-      yield* h.receive(yield* text("q1", "886911", "When do we leave?"))
-      yield* TestClock.setTime(h.wakeUps.at(-1) ?? 0)
-      expect(yield* h.fire("886911")).toBe("tour_question")
-      expect(h.reacted.map((r) => r.emoji)).toEqual(["😍", "👍"])
-      expect(h.sent.map((m) => m.text)).toEqual(["So pretty!", "9:00 at the lobby"])
+      yield* h.receive(yield* text("t1", "886900", "Thank you for the great tour!"))
+      yield* h.receive(yield* text("s1", "886900", "The monkey stole my hat 😂"))
+      yield* h.receive(yield* incoming({ id: "p1", from: "886900", type: "image", image: {} }))
+      yield* TestClock.setTime(Math.max(...h.wakeUps))
+      yield* h.fire("886900")
+      expect(h.reacted).toEqual([{ to: "886900", messageId: "p1", emoji: "❤️" }])
+      expect(h.sent.map((m) => m.text)).toEqual(["Thank you, what a lovely photo and story!"])
+    }),
+  )
+
+  it.effect("can be switched off", () =>
+    Effect.gen(function* () {
+      const h = makeHarness(reply({ category: "chitchat", reply: "Thanks!", reaction: "🙏" }), {
+        ...testSettings,
+        reactions: { ...testSettings.reactions, enabled: false },
+      })
+      yield* fireOne(h, "t1", "Thank you so much!")
+      expect(h.reacted).toHaveLength(0)
+      expect(h.sent).toHaveLength(1)
     }),
   )
 
