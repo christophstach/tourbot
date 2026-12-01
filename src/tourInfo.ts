@@ -4,11 +4,11 @@
 //  goes to you instead of being guessed.
 // ============================================================
 
-export const GUIDE_NAME = "Alex"
+export const GUIDE_NAME = "Salome"
 
 export const TOUR_INFO = `
 ## About me
-- I'm Alex, a licensed tour guide in Taipei.
+- I'm Salome, a licensed tour guide in Taipei.
 - I usually reply personally in the evening.
 
 ## My tours

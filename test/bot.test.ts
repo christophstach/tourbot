@@ -540,7 +540,7 @@ describe("assistant", () => {
   it.effect("accepts the OpenAI-style { choices } shape", () =>
     Effect.gen(function* () {
       const result = yield* decideFrom({
-        choices: [{ message: { content: '{"category":"needs_guide","reply":"Alex will reply soon."}' } }],
+        choices: [{ message: { content: '{"category":"needs_guide","reply":"Salome will reply soon."}' } }],
       })
       expect(result.category).toBe("needs_guide")
     }),
