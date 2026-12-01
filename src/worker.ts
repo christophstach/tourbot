@@ -65,7 +65,10 @@ export default Cloudflare.Worker(
             webhookItems(payload.value),
             (item) => {
               const room = rooms.getByName(item.chat)
-              return item._tag === "Message" ? room.receive(item.message) : room.guideEcho(item.chat)
+              if (item._tag === "Message") return room.receive(item.message)
+              if (item._tag === "GuideEcho") return room.guideEcho(item.chat)
+              if (item._tag === "ContactCommand") return room.contactCommand(item.chat, item.action, item.admin)
+              return room.contactHelp(item.chat)
             },
             { discard: true },
           ).pipe(Effect.catchCause((cause) => Effect.logError("forwarding to chat failed", cause))),

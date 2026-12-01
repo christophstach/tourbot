@@ -35,6 +35,8 @@ export const ChatState = Schema.Struct({
   guideRepliedAt: Schema.NullOr(Schema.Number),
   /** Messages not answered yet, oldest first. */
   pending: Schema.Array(PendingMessage),
+  /** Set by the guide's commands; missing means "none" (follow SETTINGS.contacts). */
+  contact: Schema.optionalKey(Schema.Literals(["none", "ignored", "allowed"])),
   /** When the delayed reply goes out; null when nothing is waiting. */
   replyAt: Schema.NullOr(Schema.Number),
 })

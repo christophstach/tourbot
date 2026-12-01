@@ -2,6 +2,7 @@ import * as Clock from "effect/Clock"
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Random from "effect/Random"
+import * as Schema from "effect/Schema"
 import type { ChatState, PendingMessage, Turn } from "./domain/ChatState.ts"
 import type { Category, Decision } from "./domain/Decision.ts"
 import type { StoreError, WhatsAppError } from "./domain/Errors.ts"
@@ -10,8 +11,17 @@ import {
   type IncomingMessage,
   toCustomerInput,
   type WaId,
+  WaId as WaIdSchema,
   type WebhookPayload,
 } from "./domain/WhatsApp.ts"
+import {
+  botMayAnswer,
+  type ContactAction,
+  type ContactCommand,
+  HELP_TEXT,
+  isAdmin,
+  parseContactCommand,
+} from "./contacts.ts"
 import { delayWithin, MINUTE, outsideQuietHours, typingMillis } from "./schedule.ts"
 import { Assistant } from "./services/Assistant.ts"
 import { ChatStore } from "./services/ChatStore.ts"
@@ -32,6 +42,8 @@ export type Outcome =
   | "chitchat_silent"
   | "reacted"
   | "ignored_reaction"
+  | "ignored_contact"
+  | "contact_command"
   | "unsupported"
   | "model_failed"
   | "guide_echo"
@@ -143,6 +155,11 @@ export const receiveMessage = Effect.fn("Bot.receiveMessage")(function* (message
     recentMessageIds: [...previous.recentMessageIds, message.id].slice(-REMEMBERED_MESSAGE_IDS),
   }
   const save = (result: Outcome) => store.set(message.from, state).pipe(Effect.as(result))
+
+  // Friends, family, anyone not a customer: the bot never answers, not even with blue ticks.
+  if (!botMayAnswer(message.from, state.contact ?? "none", settings.contacts)) {
+    return yield* save("ignored_contact")
+  }
 
   // The guide is chatting with this customer personally: stay out of the way.
   if (isWithin(state.guideRepliedAt, settings.humanTakeoverMinutes, now)) {
@@ -299,6 +316,45 @@ export const receiveGuideEcho = Effect.fn("Bot.receiveGuideEcho")(function* (to:
   return outcome("guide_echo")
 })
 
+const describeMark = (number: WaId, allowed: boolean, mark: string): string =>
+  `+${number}: bot ${allowed ? "ANSWERS" : "stays QUIET"} (${mark === "none" ? "default from SETTINGS" : `marked ${mark}`})`
+
+/**
+ * The guide sent a command from an admin number about `target`. Runs in the target's chat,
+ * stores the mark there, and confirms to the admin.
+ */
+export const receiveContactCommand = Effect.fn("Bot.receiveContactCommand")(function* (
+  target: WaId,
+  action: ContactAction,
+  admin: WaId,
+) {
+  const store = yield* ChatStore
+  const whatsApp = yield* WhatsApp
+  const settings = yield* BotSettings
+  const state = yield* store.get(target)
+  const mark =
+    action === "ignore"
+      ? "ignored"
+      : action === "allow"
+        ? "allowed"
+        : action === "reset"
+          ? "none"
+          : (state.contact ?? "none")
+  // An ignored chat also loses anything still waiting, so no late reply slips out.
+  const next =
+    mark === "ignored" ? { ...state, contact: mark, pending: [], replyAt: null } : { ...state, contact: mark }
+  if (action !== "status") yield* store.set(target, next)
+  yield* whatsApp.sendText(admin, describeMark(target, botMayAnswer(target, mark, settings.contacts), mark))
+  return outcome("contact_command")
+})
+
+/** An admin sent something that isn't a command: answer with the command list. */
+export const sendContactHelp = Effect.fn("Bot.sendContactHelp")(function* (admin: WaId) {
+  const whatsApp = yield* WhatsApp
+  yield* whatsApp.sendText(admin, HELP_TEXT)
+  return outcome("contact_command")
+})
+
 /** One failing item never stops the others; every failure is logged with its type. */
 export const safely = <R>(
   effect: Effect.Effect<Outcome, WhatsAppError | StoreError, R>,
@@ -314,16 +370,32 @@ export const safely = <R>(
 export type WebhookItem =
   | { readonly _tag: "Message"; readonly chat: WaId; readonly message: IncomingMessage }
   | { readonly _tag: "GuideEcho"; readonly chat: WaId }
+  | { readonly _tag: "ContactCommand"; readonly chat: WaId; readonly action: ContactAction; readonly admin: WaId }
+  | { readonly _tag: "ContactHelp"; readonly chat: WaId }
+
+const asWaId = Schema.decodeSync(WaIdSchema)
+
+/** Messages from an admin number are commands, never customer messages. */
+const fromAdmin = (message: IncomingMessage): WebhookItem => {
+  const command: ContactCommand = message.text === undefined ? { _tag: "Help" } : parseContactCommand(message.text.body)
+  return command._tag === "Contact"
+    ? { _tag: "ContactCommand", chat: asWaId(command.number), action: command.action, admin: message.from }
+    : { _tag: "ContactHelp", chat: message.from }
+}
 
 /** Splits a webhook into per-chat items, so each chat's Durable Object handles its own. */
-export const webhookItems = (payload: WebhookPayload): ReadonlyArray<WebhookItem> =>
+export const webhookItems = (payload: WebhookPayload, settings: Settings = SETTINGS): ReadonlyArray<WebhookItem> =>
   payload.entry.flatMap((entry) =>
     entry.changes.flatMap((change): ReadonlyArray<WebhookItem> => {
       if (change.field === "smb_message_echoes") {
         return (change.value.message_echoes ?? []).map((echo) => ({ _tag: "GuideEcho", chat: echo.to }))
       }
       if (change.field === "messages") {
-        return (change.value.messages ?? []).map((message) => ({ _tag: "Message", chat: message.from, message }))
+        return (change.value.messages ?? []).map((message): WebhookItem =>
+          isAdmin(message.from, settings.contacts)
+            ? fromAdmin(message)
+            : { _tag: "Message", chat: message.from, message },
+        )
       }
       return []
     }),

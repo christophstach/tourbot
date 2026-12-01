@@ -3,7 +3,15 @@ import type { RuntimeContext } from "alchemy/RuntimeContext"
 import * as Config from "effect/Config"
 import type * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
-import { receiveGuideEcho, receiveMessage, safely, sendDueReply } from "./bot.ts"
+import {
+  receiveContactCommand,
+  receiveGuideEcho,
+  receiveMessage,
+  safely,
+  sendContactHelp,
+  sendDueReply,
+} from "./bot.ts"
+import type { ContactAction } from "./contacts.ts"
 import { decodeChatStateJson, emptyChatState, encodeChatStateJson } from "./domain/ChatState.ts"
 import { StoreError } from "./domain/Errors.ts"
 import type { IncomingMessage, WaId } from "./domain/WhatsApp.ts"
@@ -85,6 +93,9 @@ export class ChatRoom extends Cloudflare.DurableObject<ChatRoom>()(
     return Effect.succeed({
       receive: (message: IncomingMessage) => run(safely(receiveMessage(message))),
       guideEcho: (chat: WaId) => run(safely(receiveGuideEcho(chat))),
+      contactCommand: (chat: WaId, action: ContactAction, admin: WaId) =>
+        run(safely(receiveContactCommand(chat, action, admin))),
+      contactHelp: (admin: WaId) => run(safely(sendContactHelp(admin))),
       alarm: () =>
         Effect.gen(function* () {
           const chat = yield* state.storage.get<WaId>(CHAT_KEY)

@@ -62,6 +62,19 @@ export interface Settings {
     readonly spreadMinutes: number
   }
   readonly typingIndicator: boolean
+  readonly contacts: {
+    /**
+     * "ignore_list": answer everyone except numbers on `ignore` (fine for a pure business number).
+     * "allow_list": answer only numbers on `allow` (safer when the bot runs on your private number).
+     */
+    readonly mode: "ignore_list" | "allow_list"
+    /** Numbers the bot never answers: family, friends, colleagues. International format, e.g. "+49 151 2345678". */
+    readonly ignore: ReadonlyArray<string>
+    /** Numbers the bot answers in allow_list mode. */
+    readonly allow: ReadonlyArray<string>
+    /** Your other phone(s). Messages from these are commands (ignore / allow / reset / status), never answered by the AI. */
+    readonly adminNumbers: ReadonlyArray<string>
+  }
   readonly reactions: {
     readonly enabled: boolean
     /**
@@ -111,6 +124,18 @@ export const SETTINGS: Settings = {
 
   /** Show "typing…" in WhatsApp for a few seconds before each reply. */
   typingIndicator: true,
+
+  /**
+   * Who the bot talks to. Important if it runs on your private number: friends and family
+   * must never get bot replies. Lists here need a redeploy; commands from an admin number
+   * ("ignore +49…", "allow +49…") work at once.
+   */
+  contacts: {
+    mode: "ignore_list",
+    ignore: [],
+    allow: [],
+    adminNumbers: [],
+  },
 
   /**
    * Emoji reactions, like yours: at most one per round of messages, on the latest one.

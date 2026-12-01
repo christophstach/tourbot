@@ -3,10 +3,19 @@ import * as Effect from "effect/Effect"
 import * as Redacted from "effect/Redacted"
 import * as Schema from "effect/Schema"
 import * as TestClock from "effect/testing/TestClock"
-import { BotSettings, receiveGuideEcho, receiveMessage, safely, sendDueReply, webhookItems } from "../src/bot.ts"
+import {
+  BotSettings,
+  receiveContactCommand,
+  receiveGuideEcho,
+  receiveMessage,
+  safely,
+  sendDueReply,
+  webhookItems,
+} from "../src/bot.ts"
 import type { Decision } from "../src/domain/Decision.ts"
 import { AssistantError, WhatsAppError } from "../src/domain/Errors.ts"
 import { decodeWebhookPayload, type IncomingMessage, WaId } from "../src/domain/WhatsApp.ts"
+import { parseContactCommand } from "../src/contacts.ts"
 import { isQuietTime, localMinuteOfDay, outsideQuietHours } from "../src/schedule.ts"
 import { Assistant, extractJsonObject, makeAssistant } from "../src/services/Assistant.ts"
 import { ChatStore, makeChatStore, makeMemoryKv } from "../src/services/ChatStore.ts"
@@ -68,6 +77,8 @@ const makeHarness = (
     receive: (message: IncomingMessage) => provide(safely(receiveMessage(message))),
     fire: (chat: string) => provide(safely(sendDueReply(waId(chat)))),
     echo: (chat: string) => provide(safely(receiveGuideEcho(waId(chat)))),
+    command: (chat: string, action: "ignore" | "allow" | "reset" | "status", admin: string) =>
+      provide(safely(receiveContactCommand(waId(chat), action, waId(admin)))),
     failSendsFromNowOn: () => {
       failSends = true
     },
@@ -367,6 +378,94 @@ describe("delayed replies", () => {
       expect(at).toBeLessThan(7 * 60 * MIN + 30 * MIN)
     }),
   )
+})
+
+const withContacts = (contacts: Partial<Settings["contacts"]>): Settings => ({
+  ...testSettings,
+  contacts: { ...testSettings.contacts, ...contacts },
+})
+
+describe("private number", () => {
+  const answer = reply({ category: "tour_question", reply: "x" })
+
+  it.effect("never answers numbers on the ignore list", () =>
+    Effect.gen(function* () {
+      const h = makeHarness(answer, withContacts({ ignore: ["+49 151 1111111"] }))
+      expect(yield* h.receive(yield* text("m1", "491511111111", "Hi son, dinner on Sunday?"))).toBe("ignored_contact")
+      expect(h.wakeUps).toHaveLength(0)
+      expect(h.read).toHaveLength(0)
+    }),
+  )
+
+  it.effect("in allow_list mode, answers only allowed numbers", () =>
+    Effect.gen(function* () {
+      const h = makeHarness(answer, withContacts({ mode: "allow_list", allow: ["+1 626 555 0101"] }))
+      expect(yield* h.receive(yield* text("m1", "491512222222", "hey!"))).toBe("ignored_contact")
+      expect(yield* h.receive(yield* text("m2", "16265550101", "Where do we meet?"))).toBe("scheduled")
+    }),
+  )
+
+  it.effect("commands from the admin number mark chats at once and confirm", () =>
+    Effect.gen(function* () {
+      const h = makeHarness(answer, withContacts({ mode: "allow_list", adminNumbers: ["+886 900 000 000"] }))
+      expect(yield* h.command("16265550101", "allow", "886900000000")).toBe("contact_command")
+      expect(h.sent.at(-1)?.to).toBe("886900000000")
+      expect(h.sent.at(-1)?.text).toContain("ANSWERS")
+      expect(yield* h.receive(yield* text("m1", "16265550101", "Where do we meet?"))).toBe("scheduled")
+
+      yield* h.command("16265550101", "ignore", "886900000000")
+      expect(h.sent.at(-1)?.text).toContain("QUIET")
+      // The reply that was waiting is dropped too.
+      yield* TestClock.setTime(h.wakeUps[0] ?? 0)
+      expect(yield* h.fire("16265550101")).toBe("nothing_pending")
+      expect(yield* h.receive(yield* text("m2", "16265550101", "hello?"))).toBe("ignored_contact")
+    }),
+  )
+
+  it.effect("routes admin messages to commands, never to the AI", () =>
+    Effect.gen(function* () {
+      const settings = withContacts({ adminNumbers: ["+886 900 000 000"] })
+      const payload = yield* decodeWebhookPayload(
+        JSON.stringify({
+          entry: [
+            {
+              changes: [
+                {
+                  field: "messages",
+                  value: {
+                    messages: [
+                      { id: "a1", from: "886900000000", type: "text", text: { body: "ignore +49 151 1111111" } },
+                      { id: "a2", from: "886900000000", type: "text", text: { body: "hi bot" } },
+                      { id: "c1", from: "16265550101", type: "text", text: { body: "hello" } },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+      ).pipe(Effect.orDie)
+      expect(webhookItems(payload, settings).map((item) => [item._tag, item.chat])).toEqual([
+        ["ContactCommand", "491511111111"],
+        ["ContactHelp", "886900000000"],
+        ["Message", "16265550101"],
+      ])
+    }),
+  )
+
+  it("parses commands loosely", () => {
+    expect(parseContactCommand("Ignore +49 (151) 111-1111")).toEqual({
+      _tag: "Contact",
+      action: "ignore",
+      number: "491511111111",
+    })
+    expect(parseContactCommand("allow 00886912345678")).toEqual({
+      _tag: "Contact",
+      action: "allow",
+      number: "886912345678",
+    })
+    expect(parseContactCommand("hello")).toEqual({ _tag: "Help" })
+  })
 })
 
 describe("quiet hours", () => {

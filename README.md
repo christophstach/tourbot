@@ -100,6 +100,28 @@ Meta-App → **WhatsApp → Configuration → Webhook**
 
 Von einem anderen Handy schreiben: eine Tourfrage, ein Foto, „Ich habe meine Tasche verloren“. Logs findest du im Cloudflare-Dashboard unter Workers → TourBot → Logs. Zeilen mit `NEEDS_GUIDE` warten auf dich.
 
+## Private Nummer (Coexistence)
+
+Über Metas **Coexistence** kann deine bestehende Nummer in der WhatsApp-Business-App bleiben und gleichzeitig mit der Cloud API (dem Bot) verbunden werden. Chatverlauf und Kontakte bleiben erhalten. Wichtig, wenn das deine **private** Nummer ist:
+
+- **Der Bot sieht dann jede Einzelnachricht**, auch von Familie und Freunden. Ohne Einstellung würde er ihnen antworten.
+- **Gruppen** bekommt der Bot nicht zu sehen, dort antwortet er nie.
+- Wenn du selbst in einem Chat schreibst, hält er sich dort wie gewohnt 3 Stunden raus.
+
+So stellst du ein, wem er antwortet (`contacts` in `src/tourInfo.ts`):
+
+- `mode: "ignore_list"`: Er antwortet allen außer den Nummern in `ignore`. Trag dort Familie, Freunde und Kollegen ein.
+- `mode: "allow_list"`: Er antwortet **nur** Nummern in `allow`. Das ist sicherer für eine private Nummer, du musst aber jeden Kunden freischalten.
+- `adminNumbers`: deine Zweitnummer (oder die eines Vertrauten). Von dort schickst du Befehle an deine Business-Nummer, die sofort wirken, ohne neues Deployment:
+  - `ignore +49 151 2345678`: Bot antwortet dieser Nummer nie
+  - `allow +49 151 2345678`: Bot antwortet dieser Nummer
+  - `reset +49 151 2345678`: zurück zur Einstellung aus `SETTINGS`
+  - `status +49 151 2345678`: zeigt, wie die Nummer behandelt wird
+
+  Der Bot bestätigt jeden Befehl. Andere Nachrichten von dieser Nummer beantwortet er mit der Befehlsliste, nie mit der KI.
+
+Ignorierte Nummern bekommen keine Antwort, keine Reaktion und keine blauen Haken vom Bot.
+
 ## Anpassen
 
 - **Modell wechseln:** `MODEL` in `src/resources.ts`, z. B. `@cf/qwen/qwen3-30b-a3b-fp8` für viele chinesischsprachige Kunden.
@@ -109,6 +131,7 @@ Von einem anderen Handy schreiben: eine Tourfrage, ein Foto, „Ich habe meine T
   - `bundleGapMinutes`: Mindestabstand nach der letzten Nachricht, damit mehrere Nachrichten eine Antwort bekommen
   - `quietHours`: Nachtruhe an/aus, `start`/`end`, `timeZone` (beim Reisen anpassen, z. B. `"Asia/Tokyo"`), `spreadMinutes`
   - `typingIndicator`: „schreibt…“ an/aus
+  - `contacts`: wem der Bot antwortet, siehe „Private Nummer“ oben
   - `reactions`: Emoji-Reaktionen an/aus und `rules` (wann welches Emoji, und ob zusätzlich Text kommt). Standard: Fotos ❤️ plus Text, Witze und Geschichten 😂 plus Text, Danke 🙏 plus Text, kurze Infos wie „Okay, bis morgen“ nur 👍. Die Reihenfolge ist die Priorität: Pro Gesprächsrunde gibt es höchstens eine Reaktion, auf die wichtigste Nachricht. `never` und `neverOn`: wo nie reagiert wird (Beschwerden, Erstattungen, Notfälle, Krankheit).
   - `humanTakeoverMinutes`, `chitchatCooldownMinutes`, `historyTurns`
 - **Lokal entwickeln:** `pnpm dev`

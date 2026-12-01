@@ -35,6 +35,9 @@ Meta webhook ──► worker.ts ──► ChatRoom (Durable Object, one per cus
   - `receiveMessage`: dedupe → guide-takeover check → reactions/unsupported ignored → voice notes get a fixed reply → otherwise the LLM decides `{category, reply}` → `emergency` is sent at once, everything else is added to `pending` and a reply time is planned (random delay per category, bundling gap, quiet hours).
   - `sendDueReply`: runs from the alarm. Drops the reply if the guide answered meanwhile; one waiting message reuses its stored decision, several are re-judged together in one LLM call; chit-chat cooldown; at most one emoji reaction per round per `SETTINGS.reactions.rules` (each pending message keeps the model's emoji; the rule listed first wins, see `pickReaction`; a rule with `text: false` means reaction only; `neverOn` categories never get one); shows "typing…" then sends.
   - `receiveGuideEcho`: sets `guideRepliedAt` and clears pending.
+  - `receiveContactCommand` / `sendContactHelp`: admin commands (`ignore|allow|reset|status <number>`) mark a chat in its own state (`contact`), then confirm to the admin.
+  - `webhookItems(payload, settings)`: splits a webhook into per-chat items; messages from `contacts.adminNumbers` become `ContactCommand`/`ContactHelp` items and never reach the AI.
+- `src/contacts.ts`: pure helpers: number normalization, command parsing, `botMayAnswer` (a command mark beats the lists; `ignore_list` vs `allow_list` mode).
   - `BotSettings` is a `Context.Reference` defaulting to `SETTINGS`; tests override it.
 - `src/schedule.ts`: pure helpers for delays, quiet hours (IANA time zones via `Intl`), typing duration.
 - `src/tourInfo.ts`: the guide's tour data (`TOUR_INFO`, `GUIDE_NAME`) and all behaviour settings (`SETTINGS`). This is the main place the guide edits.
@@ -51,6 +54,15 @@ Meta webhook ──► worker.ts ──► ChatRoom (Durable Object, one per cus
 - **Secrets** (`.env`, see `.env.example`, never commit `.env`): `WHATSAPP_TOKEN`, `PHONE_NUMBER_ID`, `APP_SECRET`, `VERIFY_TOKEN`, optional `GRAPH_VERSION`. Read with `effect/Config`; Alchemy binds them as Worker secrets at deploy.
 - **Behaviour**: `SETTINGS` in `src/tourInfo.ts` (reply delays per category, bundling gap, quiet hours incl. time zone, typing indicator, takeover and cooldown minutes, history length). Changing it needs a redeploy.
 - **Prompt and tone**: `systemPrompt` in `src/services/Assistant.ts`. The bot writes in first person as the guide but must never deny being an automatic assistant when asked directly. Keep that rule.
+
+## Private numbers (coexistence)
+
+The guide may run the bot on a number that stays in the WhatsApp Business app via Meta's coexistence, possibly a private one. Consequences:
+
+- Every one-to-one chat reaches the webhook, including family and friends. `receiveMessage` checks `botMayAnswer` before anything else; an ignored chat gets no reply, no reaction and no read receipt. Never weaken this check.
+- Group chats are not delivered to the Cloud API webhook, so the bot never acts in groups.
+- The guide's own messages arrive as `smb_message_echoes` and pause the bot in that chat (`humanTakeoverMinutes`).
+- Admin commands come from a _different_ number (`contacts.adminNumbers`); the guide can't message their own business number.
 
 ## Conventions
 
