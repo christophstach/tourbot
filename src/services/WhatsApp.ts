@@ -10,6 +10,8 @@ export interface WhatsAppShape {
   readonly markRead: (messageId: MessageId) => Effect.Effect<void, WhatsAppError>
   /** Marks the message read and shows "typing…" until the reply is sent (at most 25 s). */
   readonly showTyping: (messageId: MessageId) => Effect.Effect<void, WhatsAppError>
+  /** Reacts to a customer's message with an emoji. */
+  readonly react: (to: WaId, messageId: MessageId, emoji: string) => Effect.Effect<void, WhatsAppError>
 }
 
 export class WhatsApp extends Context.Service<WhatsApp, WhatsAppShape>()("tourbot/WhatsApp") {}
@@ -36,5 +38,6 @@ export const makeWhatsApp = (config: WhatsAppConfig): WhatsAppShape => {
     sendText: (to, text) => send({ to, type: "text", text: { body: text } }),
     markRead: (messageId) => send({ status: "read", message_id: messageId }),
     showTyping: (messageId) => send({ status: "read", message_id: messageId, typing_indicator: { type: "text" } }),
+    react: (to, messageId, emoji) => send({ to, type: "reaction", reaction: { message_id: messageId, emoji } }),
   }
 }

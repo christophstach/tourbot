@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect"
 import type { Turn } from "../domain/ChatState.ts"
 import { type Decision, decodeDecisionJson, decodeModelOutput, modelOutputText } from "../domain/Decision.ts"
 import { AssistantError } from "../domain/Errors.ts"
-import { GUIDE_NAME, TOUR_INFO } from "../tourInfo.ts"
+import { GUIDE_NAME, SETTINGS, TOUR_INFO } from "../tourInfo.ts"
 
 export interface AssistantShape {
   readonly decide: (history: ReadonlyArray<Turn>, message: string) => Effect.Effect<Decision, AssistantError>
@@ -19,7 +19,11 @@ export interface ChatMessage {
 /** Any chat model: takes messages, returns the model's raw output. */
 export type Generate = (messages: ReadonlyArray<ChatMessage>) => Effect.Effect<unknown, unknown>
 
-export const systemPrompt = (guideName: string, tourInfo: string): string =>
+export const systemPrompt = (
+  guideName: string,
+  tourInfo: string,
+  reactionEmojis: ReadonlyArray<string> = SETTINGS.reactions.emojis,
+): string =>
   `You write WhatsApp replies as ${guideName}, a tour guide, in their own voice, on their business number.
 Customers are friendly and often share personal things: holiday photos, family news, travel stories, jokes. ${guideName} wants to stay warm and polite without replying personally to all of it.
 
@@ -42,9 +46,10 @@ Write the reply:
 - needs_guide: say you'll get back to them personally as soon as you can ("I'll get back to you soon"). Never promise a specific time like "tonight". Do not try to resolve it.
 - emergency: tell them to call the emergency number of the country they are in (Europe incl. UK: 112; Japan: 119 ambulance, 110 police; China: 120 ambulance, 110 police; Taiwan: 119 ambulance, 110 police; South Korea: 119 ambulance, 112 police). If the country is unclear, say "call the local emergency number". Add that you'll call or message them as soon as you can.
 - Write in first person as ${guideName} ("I'll...", "my tour"), never about ${guideName} in the third person.
+- reaction: also pick ONE emoji from [${reactionEmojis.join(" ")}] that fits what they shared (e.g. ❤️ for a family photo, 😂 for a joke, 🙏 for thanks). Mainly for chitchat; leave it out when nothing fits.
 - Honesty: if the customer asks whether they are talking to a bot, an AI or a real person, never deny it. Say this is ${guideName}'s automatic assistant and ${guideName} will reply personally soon, and use category "needs_guide".
 
-Respond with ONLY a JSON object and nothing else: {"category": "...", "reply": "..."}`
+Respond with ONLY a JSON object and nothing else: {"category": "...", "reply": "...", "reaction": "..."}`
 
 /** Turns stored history plus the new message into chat messages for the model. */
 export const buildMessages = (history: ReadonlyArray<Turn>, message: string): ReadonlyArray<ChatMessage> => [

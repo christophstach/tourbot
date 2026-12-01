@@ -54,6 +54,17 @@ export interface Settings {
     readonly spreadMinutes: number
   }
   readonly typingIndicator: boolean
+  readonly reactions: {
+    readonly enabled: boolean
+    /** Which kinds of messages get a reaction (on the customer's latest message). */
+    readonly reactTo: ReadonlyArray<"tour_question" | "chitchat" | "needs_guide">
+    /** For chit-chat that gets a reaction: "react_only" = emoji, no text; "react_and_text" = emoji plus a short text. */
+    readonly chitchatReply: "react_only" | "react_and_text"
+    /** Emojis the bot may react with; the model picks one that fits. */
+    readonly emojis: ReadonlyArray<string>
+    /** Used when the model suggests none or one that isn't in the list. */
+    readonly fallback: string
+  }
 }
 
 /** Behaviour knobs. All durations in minutes. */
@@ -90,4 +101,13 @@ export const SETTINGS: Settings = {
 
   /** Show "typing…" in WhatsApp for a few seconds before each reply. */
   typingIndicator: true,
+
+  /** Emoji reactions on customer messages, like a quick ❤️ on a holiday photo. */
+  reactions: {
+    enabled: true,
+    reactTo: ["chitchat"],
+    chitchatReply: "react_and_text",
+    emojis: ["❤️", "😊", "👍", "🙏", "😍", "😂", "🥰", "👏"],
+    fallback: "❤️",
+  },
 }

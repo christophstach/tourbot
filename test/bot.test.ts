@@ -29,6 +29,7 @@ const makeHarness = (
 ) => {
   const sent: Array<{ readonly to: string; readonly text: string }> = []
   const typing: Array<string> = []
+  const reacted: Array<{ readonly to: string; readonly messageId: string; readonly emoji: string }> = []
   const read: Array<string> = []
   const wakeUps: Array<number> = []
   const decided: Array<string> = []
@@ -44,6 +45,7 @@ const makeHarness = (
             : Effect.sync(() => void sent.push({ to, text })),
         markRead: (id) => Effect.sync(() => void read.push(id)),
         showTyping: (id) => Effect.sync(() => void typing.push(id)),
+        react: (to, messageId, emoji) => Effect.sync(() => void reacted.push({ to, messageId, emoji })),
       }),
       Effect.provideService(Assistant, {
         decide: (_history, message) => Effect.suspend(() => (decided.push(message), decide(message))),
@@ -59,6 +61,7 @@ const makeHarness = (
   return {
     sent,
     typing,
+    reacted,
     read,
     wakeUps,
     decided,
@@ -193,7 +196,10 @@ describe("delayed replies", () => {
 
   it.effect("sends only one chit-chat reply within the cooldown", () =>
     Effect.gen(function* () {
-      const h = makeHarness(reply({ category: "chitchat", reply: "What a lovely photo! 😊" }))
+      const h = makeHarness(reply({ category: "chitchat", reply: "What a lovely photo! 😊" }), {
+        ...testSettings,
+        reactions: { ...testSettings.reactions, enabled: false },
+      })
       yield* h.receive(yield* incoming({ id: "p1", from: "886900", type: "image", image: { caption: "Sunset" } }))
       yield* TestClock.setTime(h.wakeUps.at(-1) ?? 0)
       expect(yield* h.fire("886900")).toBe("chitchat")
@@ -201,6 +207,71 @@ describe("delayed replies", () => {
       yield* TestClock.setTime(h.wakeUps.at(-1) ?? 0)
       expect(yield* h.fire("886900")).toBe("chitchat_silent")
       expect(h.sent).toHaveLength(1)
+    }),
+  )
+
+  it.effect("can react to chit-chat without texting", () =>
+    Effect.gen(function* () {
+      const h = makeHarness(reply({ category: "chitchat", reply: "Haha!", reaction: "😂" }), {
+        ...testSettings,
+        reactions: { ...testSettings.reactions, chitchatReply: "react_only" },
+      })
+      yield* h.receive(yield* text("j1", "886900", "Our driver sang the whole way 😂"))
+      yield* TestClock.setTime(h.wakeUps[0] ?? 0)
+      expect(yield* h.fire("886900")).toBe("reacted")
+      expect(h.reacted).toEqual([{ to: "886900", messageId: "j1", emoji: "😂" }])
+      expect(h.sent).toHaveLength(0)
+    }),
+  )
+
+  it.effect("falls back to the default emoji when the model picks one not in the list", () =>
+    Effect.gen(function* () {
+      const h = makeHarness(reply({ category: "chitchat", reply: "x", reaction: "🦄" }))
+      yield* h.receive(yield* text("j1", "886900", "thank you!"))
+      yield* TestClock.setTime(h.wakeUps[0] ?? 0)
+      yield* h.fire("886900")
+      expect(h.reacted[0]?.emoji).toBe(SETTINGS.reactions.fallback)
+    }),
+  )
+
+  it.effect("by default reacts and texts", () =>
+    Effect.gen(function* () {
+      const h = makeHarness(reply({ category: "chitchat", reply: "What a view!", reaction: "😍" }))
+      yield* h.receive(yield* text("c1", "886900", "Photo of the lake"))
+      yield* TestClock.setTime(h.wakeUps[0] ?? 0)
+      expect(yield* h.fire("886900")).toBe("chitchat")
+      expect(h.reacted.map((r) => r.emoji)).toEqual(["😍"])
+      expect(h.sent.map((m) => m.text)).toEqual(["What a view!"])
+    }),
+  )
+
+  it.effect("can also react to other kinds of messages", () =>
+    Effect.gen(function* () {
+      const settings: Settings = {
+        ...testSettings,
+        reactions: {
+          ...testSettings.reactions,
+          reactTo: ["chitchat", "tour_question"],
+          chitchatReply: "react_and_text",
+        },
+      }
+      const h = makeHarness(
+        (message) =>
+          Effect.succeed<Decision>(
+            message.startsWith("Photo")
+              ? { category: "chitchat", reply: "So pretty!", reaction: "😍" }
+              : { category: "tour_question", reply: "9:00 at the lobby", reaction: "👍" },
+          ),
+        settings,
+      )
+      yield* h.receive(yield* text("c1", "886900", "Photo of the lake"))
+      yield* TestClock.setTime(h.wakeUps.at(-1) ?? 0)
+      expect(yield* h.fire("886900")).toBe("chitchat")
+      yield* h.receive(yield* text("q1", "886911", "When do we leave?"))
+      yield* TestClock.setTime(h.wakeUps.at(-1) ?? 0)
+      expect(yield* h.fire("886911")).toBe("tour_question")
+      expect(h.reacted.map((r) => r.emoji)).toEqual(["😍", "👍"])
+      expect(h.sent.map((m) => m.text)).toEqual(["So pretty!", "9:00 at the lobby"])
     }),
   )
 

@@ -30,6 +30,7 @@ export type Outcome =
   | "guide_active"
   | "guide_replied"
   | "chitchat_silent"
+  | "reacted"
   | "ignored_reaction"
   | "unsupported"
   | "model_failed"
@@ -162,6 +163,7 @@ export const receiveMessage = Effect.fn("Bot.receiveMessage")(function* (message
     receivedAt: now,
     category: decision.category,
     reply: decision.reply,
+    ...(decision.reaction === undefined ? {} : { reaction: decision.reaction }),
   }
   const planned = now + delayWithin(settings.replyDelayMinutes[decision.category], yield* Random.next)
   // A more urgent message can pull an earlier reply forward, but every reply
@@ -181,6 +183,7 @@ export const receiveMessage = Effect.fn("Bot.receiveMessage")(function* (message
 /** The timer fired: send one reply for everything this customer wrote since the last one. */
 export const sendDueReply = Effect.fn("Bot.sendDueReply")(function* (waId: WaId) {
   const assistant = yield* Assistant
+  const whatsApp = yield* WhatsApp
   const store = yield* ChatStore
   const timer = yield* Timer
   const settings = yield* BotSettings
@@ -220,13 +223,37 @@ export const sendDueReply = Effect.fn("Bot.sendDueReply")(function* (waId: WaId)
           Effect.orElseSucceed(() => mostImportant(pending)),
         )
 
-  if (decision.category === "chitchat" && isWithin(state.chitchatRepliedAt, settings.chitchatCooldownMinutes, now)) {
-    state = withTurns(done, settings.historyTurns, ...customerTurns)
-    return yield* save("chitchat_silent")
+  // An emoji reaction on the latest message, like a quick ❤️ from a person.
+  const reactions = settings.reactions
+  const emoji =
+    decision.reaction !== undefined && reactions.emojis.includes(decision.reaction)
+      ? decision.reaction
+      : reactions.fallback
+  const reacts = reactions.enabled && decision.category !== "emergency" && reactions.reactTo.includes(decision.category)
+  if (reacts) {
+    // A failed reaction must not block the text reply.
+    yield* whatsApp.react(waId, last.id, emoji).pipe(
+      Effect.tapError((error) => Effect.logWarning("reaction failed", error)),
+      Effect.ignore,
+    )
+  }
+  const reactionTurn: ReadonlyArray<Turn> = reacts ? [{ role: "bot", text: `[reacted with ${emoji}]` }] : []
+
+  // Chit-chat: the reaction alone is enough, or the text is still in its cooldown.
+  const chitchatTextSkipped =
+    decision.category === "chitchat" &&
+    ((reacts && reactions.chitchatReply === "react_only") ||
+      isWithin(state.chitchatRepliedAt, settings.chitchatCooldownMinutes, now))
+  if (chitchatTextSkipped) {
+    state = withTurns(done, settings.historyTurns, ...customerTurns, ...reactionTurn)
+    return yield* save(reacts ? "reacted" : "chitchat_silent")
   }
 
   yield* deliver(waId, last.id, decision.reply)
-  state = withTurns(done, settings.historyTurns, ...customerTurns, { role: "bot", text: decision.reply })
+  state = withTurns(done, settings.historyTurns, ...customerTurns, ...reactionTurn, {
+    role: "bot",
+    text: decision.reply,
+  })
   if (decision.category === "chitchat") state = { ...state, chitchatRepliedAt: now }
   if (decision.category === "needs_guide") {
     yield* Effect.logInfo("NEEDS_GUIDE", { from: waId, text: customerTurns.map((turn) => turn.text).join(" | ") })

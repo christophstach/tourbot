@@ -8,6 +8,8 @@ export type Category = typeof Category.Type
 export const Decision = Schema.Struct({
   category: Category,
   reply: Schema.String,
+  /** One emoji to react to the customer's message with, if it fits. */
+  reaction: Schema.optionalKey(Schema.String),
 })
 export type Decision = typeof Decision.Type
 

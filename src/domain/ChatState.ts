@@ -19,6 +19,7 @@ export const PendingMessage = Schema.Struct({
   receivedAt: Schema.Number,
   category: Category,
   reply: Schema.String,
+  reaction: Schema.optionalKey(Schema.String),
 })
 export type PendingMessage = typeof PendingMessage.Type
 

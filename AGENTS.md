@@ -33,17 +33,17 @@ Meta webhook ──► worker.ts ──► ChatRoom (Durable Object, one per cus
 - `src/ChatRoom.ts`: Durable Object per chat (`getByName(waId)`). Owns the chat state in DO storage and the alarm. Binds Workers AI and the WhatsApp secrets, builds the Effect services, and runs the logic from `bot.ts`. Storage and AI calls need Alchemy's `RuntimeContext`; `run()` captures it per call and provides it.
 - `src/bot.ts`: **all behaviour**, pure Effect over services, fully tested:
   - `receiveMessage`: dedupe → guide-takeover check → reactions/unsupported ignored → voice notes get a fixed reply → otherwise the LLM decides `{category, reply}` → `emergency` is sent at once, everything else is added to `pending` and a reply time is planned (random delay per category, bundling gap, quiet hours).
-  - `sendDueReply`: runs from the alarm. Drops the reply if the guide answered meanwhile; one waiting message reuses its stored decision, several are re-judged together in one LLM call; chit-chat cooldown; shows "typing…" then sends.
+  - `sendDueReply`: runs from the alarm. Drops the reply if the guide answered meanwhile; one waiting message reuses its stored decision, several are re-judged together in one LLM call; chit-chat cooldown; emoji reaction per `SETTINGS.reactions` (model's pick if it is in the allowed list, else the fallback); shows "typing…" then sends.
   - `receiveGuideEcho`: sets `guideRepliedAt` and clears pending.
   - `BotSettings` is a `Context.Reference` defaulting to `SETTINGS`; tests override it.
 - `src/schedule.ts`: pure helpers for delays, quiet hours (IANA time zones via `Intl`), typing duration.
 - `src/tourInfo.ts`: the guide's tour data (`TOUR_INFO`, `GUIDE_NAME`) and all behaviour settings (`SETTINGS`). This is the main place the guide edits.
 - `src/services/`: Effect services, each a `Context.Service` with a `make…` constructor:
-  - `WhatsApp`: Cloud API `sendText`, `markRead`, `showTyping`.
+  - `WhatsApp`: Cloud API `sendText`, `markRead`, `showTyping`, `react`.
   - `Assistant`: the system prompt and LLM call; output is parsed and validated with Schema.
   - `ChatStore`: get/set `ChatState` per chat (DO storage in production, in-memory KV in tests).
   - `Timer`: `wakeAt` (DO alarm) and `pause` (for "typing…").
-- `src/domain/`: Schemas and types: webhook payload, `Decision` (categories `tour_question`, `chitchat`, `needs_guide`, `emergency`), `ChatState` (history, dedupe IDs, cooldown/takeover timestamps, `pending`, `replyAt`), tagged errors.
+- `src/domain/`: Schemas and types: webhook payload, `Decision` (categories `tour_question`, `chitchat`, `needs_guide`, `emergency`, plus an optional `reaction` emoji), `ChatState` (history, dedupe IDs, cooldown/takeover timestamps, `pending`, `replyAt`), tagged errors.
 - `src/resources.ts`: the Workers AI model ID.
 
 ## Configuration
