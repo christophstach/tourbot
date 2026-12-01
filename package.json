@@ -15,16 +15,21 @@
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",
     "test": "vitest run",
-    "check": "pnpm fmt:check && pnpm lint && pnpm typecheck && pnpm test"
+    "check": "pnpm fmt:check && pnpm lint && pnpm typecheck && pnpm test",
+    "db:generate": "drizzle-kit generate",
+    "db:studio": "drizzle-kit studio"
   },
   "dependencies": {
     "@alchemy.run/cloudflare": "2.0.0-beta.87",
     "alchemy": "2.0.0-beta.87",
+    "drizzle-orm": "^0.45.4",
     "effect": "^4.1.7"
   },
   "devDependencies": {
     "@effect/tsgo": "^0.46.1",
     "@effect/vitest": "^4.1.7",
+    "@types/node": "^24.19.4",
+    "drizzle-kit": "^0.31.11",
     "oxfmt": "^0.81.0",
     "oxlint": "~1.85.0",
     "oxlint-tsgolint": "~7.0.2003",

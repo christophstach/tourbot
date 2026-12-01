@@ -23,24 +23,31 @@ export const PendingMessage = Schema.Struct({
 })
 export type PendingMessage = typeof PendingMessage.Type
 
+/** How the guide marked a chat with a command; "none" follows SETTINGS.contacts. */
+export type ContactStatus = "none" | "ignored" | "allowed"
+
 /**
- * Everything the bot remembers about one customer. It lives in that chat's
- * Durable Object, so reads and writes for one chat never race.
+ * Everything the bot knows about one customer for one step, read from the database.
+ * Handlers return an updated copy; the store persists it. History is append-only:
+ * new turns go to `newTurns`, newly handled message IDs to `newMessageIds`.
  * Timestamps are epoch milliseconds.
  */
-export const ChatState = Schema.Struct({
-  history: Schema.Array(Turn),
-  recentMessageIds: Schema.Array(MessageId),
-  chitchatRepliedAt: Schema.NullOr(Schema.Number),
-  guideRepliedAt: Schema.NullOr(Schema.Number),
+export interface ChatState {
+  /** The latest turns, oldest first (what the model sees as context). */
+  readonly history: ReadonlyArray<Turn>
+  readonly recentMessageIds: ReadonlyArray<MessageId>
+  readonly chitchatRepliedAt: number | null
+  readonly guideRepliedAt: number | null
   /** Messages not answered yet, oldest first. */
-  pending: Schema.Array(PendingMessage),
-  /** Set by the guide's commands; missing means "none" (follow SETTINGS.contacts). */
-  contact: Schema.optionalKey(Schema.Literals(["none", "ignored", "allowed"])),
+  readonly pending: ReadonlyArray<PendingMessage>
+  readonly contact?: ContactStatus
   /** When the delayed reply goes out; null when nothing is waiting. */
-  replyAt: Schema.NullOr(Schema.Number),
-})
-export type ChatState = typeof ChatState.Type
+  readonly replyAt: number | null
+  /** Turns added in this step, to be appended to the stored history. */
+  readonly newTurns: ReadonlyArray<Turn>
+  /** Message IDs handled in this step, remembered for de-duplication. */
+  readonly newMessageIds: ReadonlyArray<MessageId>
+}
 
 export const emptyChatState: ChatState = {
   history: [],
@@ -49,8 +56,6 @@ export const emptyChatState: ChatState = {
   guideRepliedAt: null,
   pending: [],
   replyAt: null,
+  newTurns: [],
+  newMessageIds: [],
 }
-
-const ChatStateJson = Schema.fromJsonString(ChatState)
-export const decodeChatStateJson = Schema.decodeUnknownEffect(ChatStateJson)
-export const encodeChatStateJson = Schema.encodeEffect(ChatStateJson)

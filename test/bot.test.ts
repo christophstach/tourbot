@@ -18,10 +18,12 @@ import { decodeWebhookPayload, type IncomingMessage, WaId } from "../src/domain/
 import { parseContactCommand } from "../src/contacts.ts"
 import { isQuietTime, localMinuteOfDay, outsideQuietHours } from "../src/schedule.ts"
 import { Assistant, extractJsonObject, makeAssistant } from "../src/services/Assistant.ts"
-import { ChatStore, makeChatStore, makeMemoryKv } from "../src/services/ChatStore.ts"
+import { makeDbChatStore } from "../src/db/store.ts"
+import { ChatStore } from "../src/services/ChatStore.ts"
 import { Timer } from "../src/services/Timer.ts"
 import { WhatsApp } from "../src/services/WhatsApp.ts"
 import { isValidSignature } from "../src/signature.ts"
+import { makeTestDb } from "./db.ts"
 import { SETTINGS, type Settings } from "../src/tourInfo.ts"
 
 // ---------- Test doubles ----------
@@ -47,7 +49,7 @@ const makeHarness = (
   const wakeUps: Array<number> = []
   const decided: Array<string> = []
   let failSends = false
-  const kv = makeMemoryKv()
+  const { db } = makeTestDb()
 
   const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(
@@ -63,7 +65,7 @@ const makeHarness = (
       Effect.provideService(Assistant, {
         decide: (_history, message) => Effect.suspend(() => (decided.push(message), decide(message))),
       }),
-      Effect.provideService(ChatStore, makeChatStore(kv)),
+      Effect.provideService(ChatStore, makeDbChatStore(db, { historyTurns: settings.historyTurns })),
       Effect.provideService(Timer, {
         wakeAt: (at) => Effect.sync(() => void wakeUps.push(at)),
         pause: () => Effect.void,

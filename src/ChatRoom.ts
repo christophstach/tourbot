@@ -3,6 +3,7 @@ import type { RuntimeContext } from "alchemy/RuntimeContext"
 import * as Config from "effect/Config"
 import type * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
+import * as Layer from "effect/Layer"
 import {
   receiveContactCommand,
   receiveGuideEcho,
@@ -12,22 +13,24 @@ import {
   sendDueReply,
 } from "./bot.ts"
 import type { ContactAction } from "./contacts.ts"
-import { decodeChatStateJson, emptyChatState, encodeChatStateJson } from "./domain/ChatState.ts"
-import { StoreError } from "./domain/Errors.ts"
+import { drizzle } from "drizzle-orm/d1"
+import * as schema from "./db/schema.ts"
+import { makeDbChatStore } from "./db/store.ts"
 import type { IncomingMessage, WaId } from "./domain/WhatsApp.ts"
-import { MODEL } from "./resources.ts"
+import { BotDb, MODEL } from "./resources.ts"
 import { Assistant, makeAssistant } from "./services/Assistant.ts"
 import { ChatStore, type ChatStoreShape } from "./services/ChatStore.ts"
+import { SETTINGS } from "./tourInfo.ts"
 import { Timer, type TimerShape } from "./services/Timer.ts"
 import { makeWhatsApp, WhatsApp } from "./services/WhatsApp.ts"
 
-const STATE_KEY = "state"
+/** The only thing kept in Durable Object storage: whose chat this is, for the alarm. */
 const CHAT_KEY = "chat"
 
 /**
  * One Durable Object per customer chat (addressed by the customer's WhatsApp ID).
- * It owns that chat's state and its alarm, which sends the delayed reply.
- * Everything for one chat runs one at a time here, so nothing races.
+ * The chat's data lives in the D1 database; this object runs everything for one chat
+ * one at a time (so nothing races) and owns the alarm that sends the delayed reply.
  */
 export class ChatRoom extends Cloudflare.DurableObject<ChatRoom>()(
   "ChatRoom",
@@ -38,12 +41,13 @@ export class ChatRoom extends Cloudflare.DurableObject<ChatRoom>()(
     const phoneNumberId = yield* Config.String("PHONE_NUMBER_ID").pipe(Effect.orDie)
     const graphVersion = yield* Config.String("GRAPH_VERSION").pipe(Config.withDefault("v24.0"), Effect.orDie)
     const ai = yield* Cloudflare.Workers.AI()
+    const d1 = yield* Cloudflare.D1.QueryDatabase(BotDb)
     const state = yield* Cloudflare.DurableObjectState
 
     const whatsApp = makeWhatsApp({ token: whatsAppToken, phoneNumberId, graphVersion })
 
     /** Builds the services on top of the current request's Cloudflare runtime context. */
-    const services = (runtime: Context.Context<RuntimeContext>) => {
+    const services = Effect.fn(function* (runtime: Context.Context<RuntimeContext>) {
       const local = <A, E>(effect: Effect.Effect<A, E, RuntimeContext>) => Effect.provideContext(effect, runtime)
       const assistant = makeAssistant((messages) =>
         local(
@@ -54,33 +58,26 @@ export class ChatRoom extends Cloudflare.DurableObject<ChatRoom>()(
           }),
         ),
       )
+      const db = makeDbChatStore(drizzle(yield* local(d1.raw), { schema }), {
+        historyTurns: SETTINGS.historyTurns,
+      })
       const store: ChatStoreShape = {
-        get: () =>
-          local(state.storage.get<string>(STATE_KEY)).pipe(
-            Effect.flatMap((raw) =>
-              raw === undefined
-                ? Effect.succeed(emptyChatState)
-                : // Corrupt or outdated state is dropped instead of breaking the chat.
-                  decodeChatStateJson(raw).pipe(Effect.orElseSucceed(() => emptyChatState)),
-            ),
-          ),
+        get: db.get,
+        // Remember whose chat this is, so the alarm knows whom to answer.
         set: (waId, chatState) =>
-          encodeChatStateJson(chatState).pipe(
-            Effect.mapError((cause) => new StoreError({ cause })),
-            Effect.flatMap((json) => local(state.storage.put({ [STATE_KEY]: json, [CHAT_KEY]: waId }))),
-          ),
+          db.set(waId, chatState).pipe(Effect.andThen(local(state.storage.put(CHAT_KEY, waId)))),
       }
       const timer: TimerShape = {
         wakeAt: (epochMs) => local(state.storage.setAlarm(epochMs)),
         pause: (millis) => Effect.sleep(millis),
       }
       return { assistant, store, timer }
-    }
+    })
 
     /** Runs bot logic with services bound to the calling request's runtime context. */
     const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       Effect.gen(function* () {
-        const { assistant, store, timer } = services(yield* Effect.context<RuntimeContext>())
+        const { assistant, store, timer } = yield* services(yield* Effect.context<RuntimeContext>())
         return yield* effect.pipe(
           Effect.provideService(WhatsApp, whatsApp),
           Effect.provideService(Assistant, assistant),
@@ -104,5 +101,5 @@ export class ChatRoom extends Cloudflare.DurableObject<ChatRoom>()(
           yield* Effect.logInfo("delayed reply", { outcome })
         }),
     })
-  }).pipe(Effect.provide(Cloudflare.Workers.AIBinding)),
+  }).pipe(Effect.provide(Layer.mergeAll(Cloudflare.Workers.AIBinding, Cloudflare.D1.QueryDatabaseBinding))),
 ) {}

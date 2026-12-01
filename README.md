@@ -17,30 +17,34 @@ Wenn **du selbst** in der WhatsApp-Business-App in einem Chat antwortest, hält 
 
 ## Kosten: 0 €
 
-| Teil                     | Free-Limit                                                            |
-| ------------------------ | --------------------------------------------------------------------- |
-| Cloudflare Workers       | 100.000 Requests/Tag                                                  |
-| Workers AI (Gemma 4)     | 10.000 Neurons/Tag, das sind ca. 1.000 Antworten                      |
-| Durable Objects (SQLite) | 100.000 Requests/Tag, ein Objekt pro Chat speichert Verlauf und Timer |
-| WhatsApp Cloud API       | Antworten auf Kundennachrichten innerhalb von 24 h sind gratis        |
+| Teil                 | Free-Limit                                                     |
+| -------------------- | -------------------------------------------------------------- |
+| Cloudflare Workers   | 100.000 Requests/Tag                                           |
+| Workers AI (Gemma 4) | 10.000 Neurons/Tag, das sind ca. 1.000 Antworten               |
+| D1-Datenbank         | 5 GB, 5 Mio. gelesene und 100.000 geschriebene Zeilen pro Tag  |
+| Durable Objects      | 100.000 Requests/Tag, ein Objekt pro Chat für den Timer        |
+| WhatsApp Cloud API   | Antworten auf Kundennachrichten innerhalb von 24 h sind gratis |
 
 Ist das KI-Limit erreicht, schweigt der Bot bis 00:00 UTC. Du siehst alle Nachrichten ohnehin in der App.
 
 ## Aufbau
 
 ```
-alchemy.run.ts          Stack: Worker + Durable Object (Infrastruktur als Code)
+alchemy.run.ts          Stack: Worker + Durable Object + D1-Datenbank (Infrastruktur als Code)
 src/
   worker.ts             Cloudflare Worker: Webhook, Signaturprüfung, Bindings
   bot.ts                Kernlogik: Nachricht empfangen, Antwort planen, verzögert senden (reines Effect, voll getestet)
-  ChatRoom.ts           Durable Object pro Chat: Zustand + Alarm für die verzögerte Antwort
+  ChatRoom.ts           Durable Object pro Chat: Alarm für die verzögerte Antwort, liest/schreibt die Datenbank
+  db/schema.ts          Datenbank-Schema (Drizzle): Kontakte, Nachrichten, wartende Antworten, Reisen
+  db/store.ts           Speichern und Laden eines Chats über Drizzle
   schedule.ts           Wartezeiten, Nachtruhe, Zeitzonen, Dauer von „schreibt…“
   tourInfo.ts           ← DEINE Tourdaten und Einstellungen
-  resources.ts          Modellwahl
+  resources.ts          D1-Datenbank und Modellwahl
   signature.ts          HMAC-Prüfung der Meta-Signatur (WebCrypto)
   domain/               Schemas: WhatsApp-Payload, Modell-Antwort, Chat-Zustand, Fehler
   services/             WhatsApp, Assistant (LLM), ChatStore, Timer als Effect-Services
-test/bot.test.ts        @effect/vitest, ohne Accounts lauffähig
+test/                   @effect/vitest gegen echtes SQLite (node:sqlite), ohne Accounts lauffähig
+drizzle/                Migrationen (von drizzle-kit erzeugt, beim Deploy angewendet)
 ```
 
 **Typsicherheit:** Alles, was von außen kommt (Meta-Webhook, Modell-Antwort, gespeicherter Chat-Zustand), wird mit `effect/Schema` dekodiert, bevor der Code es anfasst. Fehler sind getaggte Typen (`WhatsAppError`, `AssistantError`, `StoreError`) im Effect-Fehlerkanal. Secrets sind `Redacted`. Telefonnummern und Message-IDs sind gebrandete Typen. Der Compiler läuft mit `strict`, `exactOptionalPropertyTypes` und `noUncheckedIndexedAccess`. oxlint prüft type-aware, unter anderem auf `no-unsafe-*` und `switch-exhaustiveness-check`.
@@ -85,7 +89,7 @@ cp .env.example .env    # und ausfüllen
 
 ```bash
 pnpm alchemy profile edit    # einmalig: Cloudflare-Login (OAuth oder API-Token)
-pnpm deploy                  # erstellt Worker + Durable Object, gibt die URL aus
+pnpm deploy                  # erstellt Datenbank, wendet Migrationen an, deployt Worker + Durable Object, gibt die URL aus
 ```
 
 ### 7. Webhook bei Meta eintragen
@@ -99,6 +103,22 @@ Meta-App → **WhatsApp → Configuration → Webhook**
 ### 8. Testen
 
 Von einem anderen Handy schreiben: eine Tourfrage, ein Foto, „Ich habe meine Tasche verloren“. Logs findest du im Cloudflare-Dashboard unter Workers → TourBot → Logs. Zeilen mit `NEEDS_GUIDE` warten auf dich.
+
+## Datenbank
+
+Alles, was der Bot sich merkt, liegt in einer **Cloudflare-D1-Datenbank** (SQLite), angesprochen über **Drizzle ORM**:
+
+| Tabelle                                   | Inhalt                                                                                                                                 |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `contacts`                                | jede Nummer, die geschrieben hat: freigeschaltet/ignoriert, wann du zuletzt selbst geschrieben hast, wann die nächste Antwort rausgeht |
+| `messages`                                | Gesprächsverlauf (Kunde und Bot), die KI sieht davon die letzten Nachrichten                                                           |
+| `pending_messages`                        | Nachrichten, deren verzögerte Antwort noch aussteht                                                                                    |
+| `processed_messages`                      | nur die IDs verarbeiteter Nachrichten, gegen doppelte Zustellung (30 Tage)                                                             |
+| `trips`, `itinerary_days`, `trip_members` | Reisen, Tagesprogramm, wer auf welcher Reise ist (für den kommenden Reise-Umbau)                                                       |
+
+**Schema ändern:** `src/db/schema.ts` anpassen, dann `pnpm db:generate`. Das erzeugt eine neue Migration in `drizzle/`. Die committen, und `pnpm deploy` wendet sie an. Bereits angewendete Migrationen nie ändern.
+
+**Reinschauen:** im Cloudflare-Dashboard unter Storage & Databases → D1 → BotDb → Console, oder lokal mit `pnpm db:studio`.
 
 ## Private Nummer (Coexistence)
 

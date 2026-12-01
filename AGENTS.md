@@ -16,21 +16,23 @@ Use **pnpm** (pinned via `packageManager`). Node 24.11.1+ is expected.
 | `pnpm fmt` / `pnpm fmt:check`  | oxfmt                                                                  |
 | `pnpm dev`                     | Local dev via Alchemy                                                  |
 | `pnpm deploy` / `pnpm destroy` | Deploy or remove the Cloudflare stack                                  |
+| `pnpm db:generate --name <x>`  | New Drizzle migration in `./drizzle` from `src/db/schema.ts`           |
+| `pnpm db:studio`               | Drizzle Studio                                                         |
 
 Before committing, `pnpm check` must pass; CI (`.github/workflows/check.yml`) runs it on every push and pull request. Versions are pinned and locked in `pnpm-lock.yaml`; Alchemy is a beta, so it is pinned exactly. Upgrade deliberately (`pnpm up`), then run `pnpm check`.
 
 ## Architecture
 
 ```
-Meta webhook ──► worker.ts ──► ChatRoom (Durable Object, one per customer)
+Meta webhook ──► worker.ts ──► ChatRoom (Durable Object, one per customer) ──► D1 (Drizzle)
                  verify HMAC     receive(): dedupe, classify with the LLM, plan reply time, setAlarm
                  split by chat   alarm():   send one reply for all waiting messages
                                  guideEcho(): guide answered personally → pause + drop waiting reply
 ```
 
-- `alchemy.run.ts`: the stack (Worker; the Durable Object comes with it).
+- `alchemy.run.ts`: the stack: D1 database `BotDb` (migrations from `./drizzle` applied on deploy) and the Worker (the Durable Object comes with it).
 - `src/worker.ts`: HTTP entry. GET `/webhook` = Meta verification, POST `/webhook` = signature check (`signature.ts`), decode, then forward each item to that chat's Durable Object with `waitUntil`. Answers Meta immediately.
-- `src/ChatRoom.ts`: Durable Object per chat (`getByName(waId)`). Owns the chat state in DO storage and the alarm. Binds Workers AI and the WhatsApp secrets, builds the Effect services, and runs the logic from `bot.ts`. Storage and AI calls need Alchemy's `RuntimeContext`; `run()` captures it per call and provides it.
+- `src/ChatRoom.ts`: Durable Object per chat (`getByName(waId)`). Runs one chat at a time and owns the alarm; DO storage holds only the chat ID (for the alarm). All data is in D1. Binds Workers AI, D1 (`QueryDatabase(BotDb).raw` → `drizzle-orm/d1`) and the WhatsApp secrets, builds the Effect services, and runs the logic from `bot.ts`. Storage and AI calls need Alchemy's `RuntimeContext`; `run()` captures it per call and provides it.
 - `src/bot.ts`: **all behaviour**, pure Effect over services, fully tested:
   - `receiveMessage`: dedupe → guide-takeover check → reactions/unsupported ignored → voice notes get a fixed reply → otherwise the LLM decides `{category, reply}` → `emergency` is sent at once, everything else is added to `pending` and a reply time is planned (random delay per category, bundling gap, quiet hours).
   - `sendDueReply`: runs from the alarm. Drops the reply if the guide answered meanwhile; one waiting message reuses its stored decision, several are re-judged together in one LLM call; chit-chat cooldown; at most one emoji reaction per round per `SETTINGS.reactions.rules` (each pending message keeps the model's emoji; the rule listed first wins, see `pickReaction`; a rule with `text: false` means reaction only; `neverOn` categories never get one); shows "typing…" then sends.
@@ -44,10 +46,19 @@ Meta webhook ──► worker.ts ──► ChatRoom (Durable Object, one per cus
 - `src/services/`: Effect services, each a `Context.Service` with a `make…` constructor:
   - `WhatsApp`: Cloud API `sendText`, `markRead`, `showTyping`, `react`.
   - `Assistant`: the system prompt and LLM call; output is parsed and validated with Schema.
-  - `ChatStore`: get/set `ChatState` per chat (DO storage in production, in-memory KV in tests).
+  - `ChatStore`: get/set `ChatState` per chat. Implemented in `src/db/store.ts` over Drizzle (D1 in production, `node:sqlite` via `drizzle-orm/sqlite-proxy` in tests, see `test/db.ts`).
   - `Timer`: `wakeAt` (DO alarm) and `pause` (for "typing…").
 - `src/domain/`: Schemas and types: webhook payload, `Decision` (categories `tour_question`, `chitchat`, `needs_guide`, `emergency`, plus an optional `reaction` emoji), `ChatState` (history, dedupe IDs, cooldown/takeover timestamps, `pending`, `replyAt`), tagged errors.
-- `src/resources.ts`: the Workers AI model ID.
+- `src/resources.ts`: the D1 database resource and the Workers AI model ID.
+- `src/db/schema.ts`: Drizzle schema. `src/db/store.ts`: `makeDbChatStore`.
+
+## Database (D1 + Drizzle)
+
+- Tables: `contacts` (one row per number: command status, `guideRepliedAt`, `chitchatRepliedAt`, `replyAt`), `messages` (append-only history; the store returns the last `historyTurns`), `pending_messages` (waiting replies with the model's decision), `processed_messages` (dedupe IDs only, pruned after 30 days), and for the trip feature `trips`, `itinerary_days`, `trip_members`.
+- `ChatState` is the per-step view the store assembles. Handlers return an updated copy; history is append-only through `newTurns` (use `withTurns`), dedupe IDs through `newMessageIds`. `pending` is replaced as a set on save.
+- Schema change workflow: edit `src/db/schema.ts` → `pnpm db:generate --name <what>` → commit the new file in `drizzle/` → `pnpm deploy` applies it (Alchemy tracks applied migrations in `__alchemy_migrations`). Never edit a migration that was deployed.
+- Tests apply the real migrations to an in-memory `node:sqlite` database, so schema and queries are exercised for real. Requires Node 22.5+ (Node 24 is expected anyway).
+- Keep writes few: D1's free tier allows 100,000 row writes per day; use multi-row inserts.
 
 ## Configuration
 

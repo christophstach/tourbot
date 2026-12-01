@@ -59,9 +59,11 @@ const outcome = (value: Outcome): Outcome => value
 const isWithin = (since: number | null, minutes: number, now: number): boolean =>
   since !== null && now - since < minutes * MINUTE
 
+/** Adds turns to the conversation: visible in `history` now, and appended to the stored history on save. */
 const withTurns = (state: ChatState, historyTurns: number, ...turns: ReadonlyArray<Turn>): ChatState => ({
   ...state,
   history: [...state.history, ...turns].slice(-historyTurns),
+  newTurns: [...state.newTurns, ...turns],
 })
 
 /** Describes non-text messages in words, so the model can react to them. */
@@ -153,6 +155,7 @@ export const receiveMessage = Effect.fn("Bot.receiveMessage")(function* (message
   let state: ChatState = {
     ...previous,
     recentMessageIds: [...previous.recentMessageIds, message.id].slice(-REMEMBERED_MESSAGE_IDS),
+    newMessageIds: [...previous.newMessageIds, message.id],
   }
   const save = (result: Outcome) => store.set(message.from, state).pipe(Effect.as(result))
 
