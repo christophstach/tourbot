@@ -1,12 +1,11 @@
 import * as Schema from "effect/Schema"
+import { asChatId, type CustomerInput, type InboundMessage, MessageId } from "./Chat.ts"
+
+export { MessageId } from "./Chat.ts"
 
 /** A customer's WhatsApp ID (their phone number in international format, digits only). */
 export const WaId = Schema.String.pipe(Schema.brand("WaId"))
 export type WaId = typeof WaId.Type
-
-/** WhatsApp's unique ID for a single message (used for de-duplication and read receipts). */
-export const MessageId = Schema.String.pipe(Schema.brand("MessageId"))
-export type MessageId = typeof MessageId.Type
 
 const Media = Schema.Struct({ caption: Schema.optionalKey(Schema.String) })
 
@@ -43,16 +42,6 @@ export type WebhookPayload = typeof WebhookPayload.Type
 /** Decodes the raw POST body in one step: JSON string → validated payload. */
 export const decodeWebhookPayload = Schema.decodeUnknownEffect(Schema.fromJsonString(WebhookPayload))
 
-/** What the bot actually needs to know about a message, as a closed union. */
-export type CustomerInput =
-  | { readonly _tag: "Text"; readonly text: string }
-  | { readonly _tag: "Media"; readonly kind: "photo" | "video"; readonly caption: string | undefined }
-  | { readonly _tag: "Sticker" }
-  | { readonly _tag: "Location" }
-  | { readonly _tag: "Reaction" }
-  | { readonly _tag: "VoiceNote" }
-  | { readonly _tag: "Unsupported"; readonly type: string }
-
 export const toCustomerInput = (message: IncomingMessage): CustomerInput => {
   switch (message.type) {
     case "text":
@@ -75,3 +64,10 @@ export const toCustomerInput = (message: IncomingMessage): CustomerInput => {
       return { _tag: "Unsupported", type: message.type }
   }
 }
+
+/** The channel-neutral message the bot works with. */
+export const toInbound = (message: IncomingMessage): InboundMessage => ({
+  id: message.id,
+  chat: asChatId(message.from),
+  input: toCustomerInput(message),
+})

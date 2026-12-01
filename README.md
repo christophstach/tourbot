@@ -1,6 +1,8 @@
-# Tour Guide WhatsApp Bot
+# Tour Guide WhatsApp- und LINE-Bot
 
-Antwortet höflich auf WhatsApp-Nachrichten deiner Kunden und läuft **kostenlos** auf Cloudflare Workers.
+Antwortet höflich auf WhatsApp- und LINE-Nachrichten deiner Kunden und läuft **kostenlos** auf Cloudflare Workers. Beide Kanäle laufen über dieselbe Logik (Wartezeiten, Nachtruhe, Kontakte, Datenbank). Du kannst auch nur einen davon einrichten.
+
+**Sprache:** Der Bot antwortet in der Sprache und Schrift des Kunden: Englisch auf Englisch, traditionelles Chinesisch (繁體) auf traditionell, vereinfachtes (简体) auf vereinfacht. Dein Stil (kurz, herzlich, locker) gilt in beiden Sprachen.
 Gebaut mit **Effect**, **Alchemy** (Infrastructure as Effects), **TypeScript 7 / Effect tsgo**, **oxlint** und **oxfmt**.
 
 | Kunde schickt                                | Bot macht                                                                                                                                    |
@@ -17,13 +19,14 @@ Wenn **du selbst** in der WhatsApp-Business-App in einem Chat antwortest, hält 
 
 ## Kosten: 0 €
 
-| Teil                 | Free-Limit                                                     |
-| -------------------- | -------------------------------------------------------------- |
-| Cloudflare Workers   | 100.000 Requests/Tag                                           |
-| Workers AI (Gemma 4) | 10.000 Neurons/Tag, das sind ca. 1.000 Antworten               |
-| D1-Datenbank         | 5 GB, 5 Mio. gelesene und 100.000 geschriebene Zeilen pro Tag  |
-| Durable Objects      | 100.000 Requests/Tag, ein Objekt pro Chat für den Timer        |
-| WhatsApp Cloud API   | Antworten auf Kundennachrichten innerhalb von 24 h sind gratis |
+| Teil                 | Free-Limit                                                                                                                                   |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Cloudflare Workers   | 100.000 Requests/Tag                                                                                                                         |
+| Workers AI (Gemma 4) | 10.000 Neurons/Tag, das sind ca. 1.000 Antworten                                                                                             |
+| D1-Datenbank         | 5 GB, 5 Mio. gelesene und 100.000 geschriebene Zeilen pro Tag                                                                                |
+| Durable Objects      | 100.000 Requests/Tag, ein Objekt pro Chat für den Timer                                                                                      |
+| WhatsApp Cloud API   | Antworten auf Kundennachrichten innerhalb von 24 h sind gratis                                                                               |
+| LINE Messaging API   | Antworten innerhalb von ca. 1 Minute (Reply) sind gratis, spätere (Push) zählen gegen das monatliche Freikontingent deines Official Accounts |
 
 Ist das KI-Limit erreicht, schweigt der Bot bis 00:00 UTC. Du siehst alle Nachrichten ohnehin in der App.
 
@@ -32,7 +35,7 @@ Ist das KI-Limit erreicht, schweigt der Bot bis 00:00 UTC. Du siehst alle Nachri
 ```
 alchemy.run.ts          Stack: Worker + Durable Object + D1-Datenbank (Infrastruktur als Code)
 src/
-  worker.ts             Cloudflare Worker: Webhook, Signaturprüfung, Bindings
+  worker.ts             Cloudflare Worker: Webhooks (/webhook WhatsApp, /line LINE), Signaturprüfung, Bindings
   bot.ts                Kernlogik: Nachricht empfangen, Antwort planen, verzögert senden (reines Effect, voll getestet)
   ChatRoom.ts           Durable Object pro Chat: Alarm für die verzögerte Antwort, liest/schreibt die Datenbank
   db/schema.ts          Datenbank-Schema (Drizzle): Kontakte, Nachrichten, wartende Antworten, Reisen
@@ -40,14 +43,14 @@ src/
   schedule.ts           Wartezeiten, Nachtruhe, Zeitzonen, Dauer von „schreibt…“
   tourInfo.ts           ← DEINE Tourdaten und Einstellungen
   resources.ts          D1-Datenbank und Modellwahl
-  signature.ts          HMAC-Prüfung der Meta-Signatur (WebCrypto)
-  domain/               Schemas: WhatsApp-Payload, Modell-Antwort, Chat-Zustand, Fehler
-  services/             WhatsApp, Assistant (LLM), ChatStore, Timer als Effect-Services
+  signature.ts          HMAC-Prüfung der Meta- und LINE-Signatur (WebCrypto)
+  domain/               Schemas: WhatsApp- und LINE-Payload, Modell-Antwort, Chat-Zustand, Fehler
+  services/             Messenger (leitet an WhatsApp oder LINE weiter), Assistant (LLM), ChatStore, Timer
 test/                   @effect/vitest gegen echtes SQLite (node:sqlite), ohne Accounts lauffähig
 drizzle/                Migrationen (von drizzle-kit erzeugt, beim Deploy angewendet)
 ```
 
-**Typsicherheit:** Alles, was von außen kommt (Meta-Webhook, Modell-Antwort, gespeicherter Chat-Zustand), wird mit `effect/Schema` dekodiert, bevor der Code es anfasst. Fehler sind getaggte Typen (`WhatsAppError`, `AssistantError`, `StoreError`) im Effect-Fehlerkanal. Secrets sind `Redacted`. Telefonnummern und Message-IDs sind gebrandete Typen. Der Compiler läuft mit `strict`, `exactOptionalPropertyTypes` und `noUncheckedIndexedAccess`. oxlint prüft type-aware, unter anderem auf `no-unsafe-*` und `switch-exhaustiveness-check`.
+**Typsicherheit:** Alles, was von außen kommt (Meta-Webhook, Modell-Antwort, gespeicherter Chat-Zustand), wird mit `effect/Schema` dekodiert, bevor der Code es anfasst. Fehler sind getaggte Typen (`MessengerError`, `AssistantError`, `StoreError`) im Effect-Fehlerkanal. Secrets sind `Redacted`. Telefonnummern und Message-IDs sind gebrandete Typen. Der Compiler läuft mit `strict`, `exactOptionalPropertyTypes` und `noUncheckedIndexedAccess`. oxlint prüft type-aware, unter anderem auf `no-unsafe-*` und `switch-exhaustiveness-check`.
 
 ## Setup
 
@@ -104,17 +107,44 @@ Meta-App → **WhatsApp → Configuration → Webhook**
 
 Von einem anderen Handy schreiben: eine Tourfrage, ein Foto, „Ich habe meine Tasche verloren“. Logs findest du im Cloudflare-Dashboard unter Workers → TourBot → Logs. Zeilen mit `NEEDS_GUIDE` warten auf dich.
 
+### 9. LINE verbinden (optional)
+
+Dafür brauchst du einen **LINE Official Account** (kostenlos), nicht dein privates LINE. Kunden fügen den Account als Freund hinzu (QR-Code oder ID) und schreiben ihm.
+
+1. manager.line.biz → **Official Account erstellen** (Land/Region passend wählen; davon hängt das Freikontingent für Push-Nachrichten ab).
+2. Im Official Account Manager → **Einstellungen → Messaging API → Messaging API aktivieren**, Provider anlegen. Damit entsteht ein Kanal in der LINE Developers Console.
+3. developers.line.biz → dein Provider → Kanal:
+   - **Basic settings → Channel secret** kopieren → `LINE_CHANNEL_SECRET` in `.env`
+   - **Messaging API → Channel access token (long-lived) → Issue** → `LINE_CHANNEL_ACCESS_TOKEN` in `.env`
+4. `pnpm deploy`, dann in der Developers Console unter **Messaging API → Webhook settings**:
+   - Webhook URL: `<ausgegebene URL>/line` → **Verify** (muss „Success“ zeigen)
+   - **Use webhook** einschalten
+5. Im Official Account Manager → **Einstellungen → Antworteinstellungen**:
+   - **Chat** an (nur dann kann der Bot Nachrichten als „gelesen“ markieren, und du kannst selbst antworten)
+   - **Webhook** an
+   - **Automatische Antworten** und **Begrüßungsnachricht** aus (sonst antworten LINE und der Bot doppelt)
+
+**Was auf LINE anders ist** (Grenzen der LINE-API, ehrlich gesagt):
+
+- **Keine Emoji-Reaktionen.** Bots können auf LINE nicht auf Nachrichten reagieren. Wo der Bot auf WhatsApp ❤️ plus Text schickt, schickt er auf LINE nur den Text. Wo er auf WhatsApp nur 👍 geben würde („ok, bis morgen“), schreibt er auf LINE gar nichts.
+- **Deine eigenen Antworten bemerkt er nicht.** Was du im Official Account Manager selbst schreibst, meldet LINE dem Bot nicht. Die 3-Stunden-Pause nach deiner Antwort gibt es auf LINE also nicht, und er kann eine wartende Antwort nicht zurückhalten. Wenn du einen Chat selbst übernehmen willst: `ignore line:U…` von deiner Admin-Nummer (die LINE-ID steht in den `NEEDS_GUIDE`-Logzeilen und in der Datenbank-Tabelle `contacts`).
+- **Schnellere Antworten.** Eine Antwort innerhalb von ca. 1 Minute ist gratis (Reply-Token). Darum antwortet der Bot auf LINE standardmäßig nach 12–27 Sekunden statt nach Minuten (`SETTINGS.line`). Längere Wartezeiten und Antworten nach der Nachtruhe gehen als Push-Nachricht raus und zählen gegen dein monatliches Freikontingent. Ist das aufgebraucht, kommen diese Antworten nicht an.
+- **„schreibt…“** gibt es als Ladeanimation (die drei Punkte), **„gelesen“** nur mit eingeschaltetem Chat (siehe oben).
+- **Gruppen** ignoriert der Bot auf LINE, genau wie auf WhatsApp. Er antwortet nur in Einzelchats.
+- **Sprachnachrichten** bekommen dieselbe feste englische Bitte, es zu tippen.
+- Wer deinem Official Account schreibt, ist ein Kunde. Deshalb antwortet der Bot auf LINE standardmäßig **allen** (`contacts.lineMode: "ignore_list"`), auch wenn WhatsApp auf `allow_list` steht.
+
 ## Datenbank
 
 Alles, was der Bot sich merkt, liegt in einer **Cloudflare-D1-Datenbank** (SQLite), angesprochen über **Drizzle ORM**:
 
-| Tabelle                                   | Inhalt                                                                                                                                 |
-| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `contacts`                                | jede Nummer, die geschrieben hat: freigeschaltet/ignoriert, wann du zuletzt selbst geschrieben hast, wann die nächste Antwort rausgeht |
-| `messages`                                | Gesprächsverlauf (Kunde und Bot), die KI sieht davon die letzten Nachrichten                                                           |
-| `pending_messages`                        | Nachrichten, deren verzögerte Antwort noch aussteht                                                                                    |
-| `processed_messages`                      | nur die IDs verarbeiteter Nachrichten, gegen doppelte Zustellung (30 Tage)                                                             |
-| `trips`, `itinerary_days`, `trip_members` | Reisen, Tagesprogramm, wer auf welcher Reise ist (für den kommenden Reise-Umbau)                                                       |
+| Tabelle                                   | Inhalt                                                                                                                                                                                               |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `contacts`                                | jeder Chat (WhatsApp-Nummer oder `line:` + LINE-ID, mit Spalte `channel`), der geschrieben hat: freigeschaltet/ignoriert, wann du zuletzt selbst geschrieben hast, wann die nächste Antwort rausgeht |
+| `messages`                                | Gesprächsverlauf (Kunde und Bot), die KI sieht davon die letzten Nachrichten                                                                                                                         |
+| `pending_messages`                        | Nachrichten, deren verzögerte Antwort noch aussteht                                                                                                                                                  |
+| `processed_messages`                      | nur die IDs verarbeiteter Nachrichten, gegen doppelte Zustellung (30 Tage)                                                                                                                           |
+| `trips`, `itinerary_days`, `trip_members` | Reisen, Tagesprogramm, wer auf welcher Reise ist (für den kommenden Reise-Umbau)                                                                                                                     |
 
 **Schema ändern:** `src/db/schema.ts` anpassen, dann `pnpm db:generate`. Das erzeugt eine neue Migration in `drizzle/`. Die committen, und `pnpm deploy` wendet sie an. Bereits angewendete Migrationen nie ändern.
 
@@ -137,6 +167,7 @@ So stellst du ein, wem er antwortet (`contacts` in `src/tourInfo.ts`):
   - `allow +49 151 2345678`: Bot antwortet dieser Nummer
   - `reset +49 151 2345678`: zurück zur Einstellung aus `SETTINGS`
   - `status +49 151 2345678`: zeigt, wie die Nummer behandelt wird
+  - für LINE-Chats dieselben Befehle mit der LINE-ID statt der Nummer, z. B. `ignore line:U4af49806…`
 
   Der Bot bestätigt jeden Befehl. Andere Nachrichten von dieser Nummer beantwortet er mit der Befehlsliste, nie mit der KI.
 

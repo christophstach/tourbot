@@ -4,6 +4,7 @@ import * as Config from "effect/Config"
 import type * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
+import * as Option from "effect/Option"
 import {
   receiveContactCommand,
   receiveGuideEcho,
@@ -16,13 +17,15 @@ import type { ContactAction } from "./contacts.ts"
 import { drizzle } from "drizzle-orm/d1"
 import * as schema from "./db/schema.ts"
 import { makeDbChatStore } from "./db/store.ts"
-import type { IncomingMessage, WaId } from "./domain/WhatsApp.ts"
+import type { ChatId, InboundMessage } from "./domain/Chat.ts"
 import { BotDb, MODEL } from "./resources.ts"
 import { Assistant, makeAssistant } from "./services/Assistant.ts"
 import { ChatStore, type ChatStoreShape } from "./services/ChatStore.ts"
 import { SETTINGS } from "./tourInfo.ts"
+import { makeLine } from "./services/Line.ts"
+import { makeMessenger, Messenger } from "./services/Messenger.ts"
 import { Timer, type TimerShape } from "./services/Timer.ts"
-import { makeWhatsApp, WhatsApp } from "./services/WhatsApp.ts"
+import { makeWhatsApp } from "./services/WhatsApp.ts"
 
 /** The only thing kept in Durable Object storage: whose chat this is, for the alarm. */
 const CHAT_KEY = "chat"
@@ -36,15 +39,22 @@ export class ChatRoom extends Cloudflare.DurableObject<ChatRoom>()(
   "ChatRoom",
   Effect.gen(function* () {
     // Construction phase: secrets and bindings, shared by every instance.
-    // Missing secrets are a deploy mistake, so they fail loudly.
-    const whatsAppToken = yield* Config.Redacted("WHATSAPP_TOKEN").pipe(Effect.orDie)
-    const phoneNumberId = yield* Config.String("PHONE_NUMBER_ID").pipe(Effect.orDie)
+    // Each channel is optional; a channel without its secrets can't send (and its webhook is off).
+    const whatsAppToken = yield* Config.option(Config.Redacted("WHATSAPP_TOKEN")).pipe(Effect.orDie)
+    const phoneNumberId = yield* Config.option(Config.String("PHONE_NUMBER_ID")).pipe(Effect.orDie)
     const graphVersion = yield* Config.String("GRAPH_VERSION").pipe(Config.withDefault("v24.0"), Effect.orDie)
+    const lineToken = yield* Config.option(Config.Redacted("LINE_CHANNEL_ACCESS_TOKEN")).pipe(Effect.orDie)
     const ai = yield* Cloudflare.Workers.AI()
     const d1 = yield* Cloudflare.D1.QueryDatabase(BotDb)
     const state = yield* Cloudflare.DurableObjectState
 
-    const whatsApp = makeWhatsApp({ token: whatsAppToken, phoneNumberId, graphVersion })
+    const messenger = makeMessenger({
+      whatsApp:
+        Option.isSome(whatsAppToken) && Option.isSome(phoneNumberId)
+          ? makeWhatsApp({ token: whatsAppToken.value, phoneNumberId: phoneNumberId.value, graphVersion })
+          : undefined,
+      line: Option.isSome(lineToken) ? makeLine({ channelAccessToken: lineToken.value }) : undefined,
+    })
 
     /** Builds the services on top of the current request's Cloudflare runtime context. */
     const services = Effect.fn(function* (runtime: Context.Context<RuntimeContext>) {
@@ -64,8 +74,8 @@ export class ChatRoom extends Cloudflare.DurableObject<ChatRoom>()(
       const store: ChatStoreShape = {
         get: db.get,
         // Remember whose chat this is, so the alarm knows whom to answer.
-        set: (waId, chatState) =>
-          db.set(waId, chatState).pipe(Effect.andThen(local(state.storage.put(CHAT_KEY, waId)))),
+        set: (chat, chatState) =>
+          db.set(chat, chatState).pipe(Effect.andThen(local(state.storage.put(CHAT_KEY, chat)))),
       }
       const timer: TimerShape = {
         wakeAt: (epochMs) => local(state.storage.setAlarm(epochMs)),
@@ -79,7 +89,7 @@ export class ChatRoom extends Cloudflare.DurableObject<ChatRoom>()(
       Effect.gen(function* () {
         const { assistant, store, timer } = yield* services(yield* Effect.context<RuntimeContext>())
         return yield* effect.pipe(
-          Effect.provideService(WhatsApp, whatsApp),
+          Effect.provideService(Messenger, messenger),
           Effect.provideService(Assistant, assistant),
           Effect.provideService(ChatStore, store),
           Effect.provideService(Timer, timer),
@@ -88,14 +98,14 @@ export class ChatRoom extends Cloudflare.DurableObject<ChatRoom>()(
 
     // Runtime phase: this instance's RPC methods and alarm.
     return Effect.succeed({
-      receive: (message: IncomingMessage) => run(safely(receiveMessage(message))),
-      guideEcho: (chat: WaId) => run(safely(receiveGuideEcho(chat))),
-      contactCommand: (chat: WaId, action: ContactAction, admin: WaId) =>
+      receive: (message: InboundMessage) => run(safely(receiveMessage(message))),
+      guideEcho: (chat: ChatId) => run(safely(receiveGuideEcho(chat))),
+      contactCommand: (chat: ChatId, action: ContactAction, admin: ChatId) =>
         run(safely(receiveContactCommand(chat, action, admin))),
-      contactHelp: (admin: WaId) => run(safely(sendContactHelp(admin))),
+      contactHelp: (admin: ChatId) => run(safely(sendContactHelp(admin))),
       alarm: () =>
         Effect.gen(function* () {
-          const chat = yield* state.storage.get<WaId>(CHAT_KEY)
+          const chat = yield* state.storage.get<ChatId>(CHAT_KEY)
           if (chat === undefined) return
           const outcome = yield* run(safely(sendDueReply(chat)))
           yield* Effect.logInfo("delayed reply", { outcome })

@@ -12,10 +12,13 @@ const createdAt = () =>
     .notNull()
     .default(sql`(unixepoch() * 1000)`)
 
-/** Everyone who ever wrote to the business number, plus the per-chat bot state. */
+/** Everyone who ever wrote to the bot (WhatsApp or LINE), plus the per-chat bot state. */
 export const contacts = sqliteTable("contacts", {
-  /** WhatsApp ID: phone number in international format, digits only. */
-  waId: text("wa_id").primaryKey(),
+  /** WhatsApp: phone number in international format, digits only. LINE: "line:" plus the LINE user ID. */
+  chatId: text("chat_id").primaryKey(),
+  channel: text("channel", { enum: ["whatsapp", "line"] })
+    .notNull()
+    .default("whatsapp"),
   /** Optional name, for the guide's own overview. */
   name: text("name"),
   /** Set by admin commands: "none" follows SETTINGS.contacts, "ignored" never answer, "allowed" always answer. */
@@ -36,43 +39,46 @@ export const messages = sqliteTable(
   "messages",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
-    waId: text("wa_id")
+    chatId: text("chat_id")
       .notNull()
-      .references(() => contacts.waId, { onDelete: "cascade" }),
+      .references(() => contacts.chatId, { onDelete: "cascade" }),
     role: text("role", { enum: ["customer", "bot"] }).notNull(),
     text: text("text").notNull(),
     createdAt: createdAt(),
   },
-  (table) => [index("messages_wa_id_idx").on(table.waId, table.id)],
+  (table) => [index("messages_chat_id_idx").on(table.chatId, table.id)],
 )
 
 /** Customer messages waiting for their delayed reply, with the model's decision. */
 export const pendingMessages = sqliteTable(
   "pending_messages",
   {
-    /** WhatsApp message ID. */
+    /** WhatsApp or LINE message ID. */
     messageId: text("message_id").primaryKey(),
-    waId: text("wa_id")
+    chatId: text("chat_id")
       .notNull()
-      .references(() => contacts.waId, { onDelete: "cascade" }),
+      .references(() => contacts.chatId, { onDelete: "cascade" }),
     text: text("text").notNull(),
     receivedAt: integer("received_at").notNull(),
     category: text("category", { enum: ["tour_question", "chitchat", "needs_guide", "emergency"] }).notNull(),
     reply: text("reply").notNull(),
     reaction: text("reaction"),
+    /** LINE only: token for a free reply (valid about a minute) and for the read receipt. */
+    replyToken: text("reply_token"),
+    readToken: text("read_token"),
   },
-  (table) => [index("pending_wa_id_idx").on(table.waId, table.receivedAt)],
+  (table) => [index("pending_chat_id_idx").on(table.chatId, table.receivedAt)],
 )
 
-/** IDs of handled WhatsApp messages, so Meta's duplicate deliveries are ignored. No message text. */
+/** IDs of handled messages, so duplicate webhook deliveries are ignored. No message text. */
 export const processedMessages = sqliteTable(
   "processed_messages",
   {
     messageId: text("message_id").primaryKey(),
-    waId: text("wa_id").notNull(),
+    chatId: text("chat_id").notNull(),
     createdAt: createdAt(),
   },
-  (table) => [index("processed_wa_id_idx").on(table.waId, table.createdAt)],
+  (table) => [index("processed_chat_id_idx").on(table.chatId, table.createdAt)],
 )
 
 // ---------- Trips (for the upcoming trip feature) ----------
@@ -118,10 +124,13 @@ export const tripMembers = sqliteTable(
     tripId: integer("trip_id")
       .notNull()
       .references(() => trips.id, { onDelete: "cascade" }),
-    waId: text("wa_id")
+    chatId: text("chat_id")
       .notNull()
-      .references(() => contacts.waId, { onDelete: "cascade" }),
+      .references(() => contacts.chatId, { onDelete: "cascade" }),
     createdAt: createdAt(),
   },
-  (table) => [primaryKey({ columns: [table.tripId, table.waId] }), index("trip_members_wa_id_idx").on(table.waId)],
+  (table) => [
+    primaryKey({ columns: [table.tripId, table.chatId] }),
+    index("trip_members_chat_id_idx").on(table.chatId),
+  ],
 )

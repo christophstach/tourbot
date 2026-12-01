@@ -1,7 +1,7 @@
+import { createHmac } from "node:crypto"
 import { describe, expect, it } from "@effect/vitest"
 import * as Effect from "effect/Effect"
 import * as Redacted from "effect/Redacted"
-import * as Schema from "effect/Schema"
 import * as TestClock from "effect/testing/TestClock"
 import {
   BotSettings,
@@ -13,23 +13,25 @@ import {
   webhookItems,
 } from "../src/bot.ts"
 import type { Decision } from "../src/domain/Decision.ts"
-import { AssistantError, WhatsAppError } from "../src/domain/Errors.ts"
-import { decodeWebhookPayload, type IncomingMessage, WaId } from "../src/domain/WhatsApp.ts"
+import { asChatId, type InboundMessage } from "../src/domain/Chat.ts"
+import { AssistantError, MessengerError } from "../src/domain/Errors.ts"
+import { decodeLineWebhook, lineMessages } from "../src/domain/Line.ts"
+import { decodeWebhookPayload } from "../src/domain/WhatsApp.ts"
 import { parseContactCommand } from "../src/contacts.ts"
 import { isQuietTime, localMinuteOfDay, outsideQuietHours } from "../src/schedule.ts"
 import { Assistant, extractJsonObject, makeAssistant } from "../src/services/Assistant.ts"
 import { makeDbChatStore } from "../src/db/store.ts"
 import { ChatStore } from "../src/services/ChatStore.ts"
 import { Timer } from "../src/services/Timer.ts"
-import { WhatsApp } from "../src/services/WhatsApp.ts"
-import { isValidSignature } from "../src/signature.ts"
+import { makeMessenger, Messenger } from "../src/services/Messenger.ts"
+import { isValidLineSignature, isValidSignature } from "../src/signature.ts"
 import { makeTestDb } from "./db.ts"
 import { SETTINGS, type Settings } from "../src/tourInfo.ts"
 
 // ---------- Test doubles ----------
 
 const MIN = 60_000
-const waId = Schema.decodeSync(WaId)
+const waId = asChatId
 
 /** Default settings for tests: no quiet hours, so the clock (which starts at 0) doesn't matter. */
 const testSettings: Settings = {
@@ -46,6 +48,9 @@ const makeHarness = (
   const typing: Array<string> = []
   const reacted: Array<{ readonly to: string; readonly messageId: string; readonly emoji: string }> = []
   const read: Array<string> = []
+  /** LINE calls, e.g. "reply:token:text", "push:U1:text", "loading:U1:5", "read:token". */
+  const line: Array<string> = []
+  let lineReplyTokenRejected = false
   const wakeUps: Array<number> = []
   const decided: Array<string> = []
   let failSends = false
@@ -53,15 +58,29 @@ const makeHarness = (
 
   const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(
-      Effect.provideService(WhatsApp, {
-        sendText: (to, text) =>
-          failSends
-            ? Effect.fail(new WhatsAppError({ status: 500, cause: "boom" }))
-            : Effect.sync(() => void sent.push({ to, text })),
-        markRead: (id) => Effect.sync(() => void read.push(id)),
-        showTyping: (id) => Effect.sync(() => void typing.push(id)),
-        react: (to, messageId, emoji) => Effect.sync(() => void reacted.push({ to, messageId, emoji })),
-      }),
+      Effect.provideService(
+        Messenger,
+        makeMessenger({
+          whatsApp: {
+            sendText: (to, text) =>
+              failSends
+                ? Effect.fail(new MessengerError({ channel: "whatsapp", status: 500, cause: "boom" }))
+                : Effect.sync(() => void sent.push({ to, text })),
+            markRead: (id) => Effect.sync(() => void read.push(id)),
+            showTyping: (id) => Effect.sync(() => void typing.push(id)),
+            react: (to, messageId, emoji) => Effect.sync(() => void reacted.push({ to, messageId, emoji })),
+          },
+          line: {
+            reply: (token, text) =>
+              lineReplyTokenRejected
+                ? Effect.fail(new MessengerError({ channel: "line", status: 400, cause: "Invalid reply token" }))
+                : Effect.sync(() => void line.push(`reply:${token}:${text}`)),
+            push: (userId, text) => Effect.sync(() => void line.push(`push:${userId}:${text}`)),
+            showLoading: (userId, seconds) => Effect.sync(() => void line.push(`loading:${userId}:${seconds}`)),
+            markRead: (token) => Effect.sync(() => void line.push(`read:${token}`)),
+          },
+        }),
+      ),
       Effect.provideService(Assistant, {
         decide: (_history, message) => Effect.suspend(() => (decided.push(message), decide(message))),
       }),
@@ -80,7 +99,11 @@ const makeHarness = (
     read,
     wakeUps,
     decided,
-    receive: (message: IncomingMessage) => provide(safely(receiveMessage(message))),
+    line,
+    rejectLineReplyTokens: () => {
+      lineReplyTokenRejected = true
+    },
+    receive: (message: InboundMessage) => provide(safely(receiveMessage(message))),
     fire: (chat: string) => provide(safely(sendDueReply(waId(chat)))),
     echo: (chat: string) => provide(safely(receiveGuideEcho(waId(chat)))),
     command: (chat: string, action: "ignore" | "allow" | "reset" | "status", admin: string) =>
@@ -92,7 +115,7 @@ const makeHarness = (
 }
 
 /** Builds a message the same way production does: from raw JSON through the Schema. */
-const incoming = (json: Record<string, unknown>): Effect.Effect<IncomingMessage> =>
+const incoming = (json: Record<string, unknown>): Effect.Effect<InboundMessage> =>
   decodeWebhookPayload(
     JSON.stringify({ entry: [{ changes: [{ field: "messages", value: { messages: [json] } }] }] }),
   ).pipe(
@@ -463,12 +486,12 @@ describe("private number", () => {
     expect(parseContactCommand("Ignore +49 (151) 111-1111")).toEqual({
       _tag: "Contact",
       action: "ignore",
-      number: "491511111111",
+      chat: "491511111111",
     })
     expect(parseContactCommand("allow 00886912345678")).toEqual({
       _tag: "Contact",
       action: "allow",
-      number: "886912345678",
+      chat: "886912345678",
     })
     expect(parseContactCommand("hello")).toEqual({ _tag: "Help" })
   })
@@ -529,6 +552,149 @@ describe("assistant", () => {
   })
 })
 
+// ---------- LINE ----------
+
+const LINE_USER = "U4af4980629c0d1a2b3c4d5e6f7a8b9c0"
+const LINE_CHAT = `line:${LINE_USER}`
+
+/** A LINE webhook event, decoded the same way production does. */
+const lineEvent = (event: Record<string, unknown>): Effect.Effect<ReadonlyArray<InboundMessage>> =>
+  decodeLineWebhook(JSON.stringify({ destination: "Ubot", events: [event] })).pipe(
+    Effect.orDie,
+    Effect.map(lineMessages),
+  )
+
+const lineText = (id: string, body: string, replyToken = `rt-${id}`) =>
+  lineEvent({
+    type: "message",
+    replyToken,
+    webhookEventId: `ev-${id}`,
+    source: { type: "user", userId: LINE_USER },
+    message: { id, type: "text", text: body, quoteToken: "q", markAsReadToken: `read-${id}` },
+  }).pipe(
+    Effect.map((messages) => {
+      const message = messages[0]
+      if (message === undefined) throw new Error("expected a LINE message")
+      return message
+    }),
+  )
+
+describe("LINE", () => {
+  it.effect("reads one-to-one messages and skips groups, follows and other events", () =>
+    Effect.gen(function* () {
+      const message = yield* lineText("l1", "我們幾點集合？")
+      expect(message).toEqual({
+        id: "l1",
+        chat: LINE_CHAT,
+        input: { _tag: "Text", text: "我們幾點集合？" },
+        replyToken: "rt-l1",
+        readToken: "read-l1",
+      })
+      const group = yield* lineEvent({
+        type: "message",
+        replyToken: "x",
+        source: { type: "group", groupId: "C1", userId: LINE_USER },
+        message: { id: "g1", type: "text", text: "hi all" },
+      })
+      expect(group).toEqual([])
+      expect(
+        yield* lineEvent({ type: "follow", replyToken: "x", source: { type: "user", userId: LINE_USER } }),
+      ).toEqual([])
+      const sticker = yield* lineEvent({
+        type: "message",
+        source: { type: "user", userId: LINE_USER },
+        message: { id: "s1", type: "sticker", packageId: "1", stickerId: "2" },
+      })
+      expect(sticker[0]?.input).toEqual({ _tag: "Sticker" })
+    }),
+  )
+
+  it.effect("answers within the reply-token window: read, loading animation, free reply", () =>
+    Effect.gen(function* () {
+      const h = makeHarness(reply({ category: "tour_question", reply: "9:00 在2號出口 😊" }))
+      expect(yield* h.receive(yield* lineText("l1", "我們幾點集合？"))).toBe("scheduled")
+      const at = h.wakeUps[0] ?? 0
+      expect(at).toBeGreaterThanOrEqual(12_000)
+      expect(at).toBeLessThanOrEqual(27_000)
+      yield* TestClock.setTime(at)
+      expect(yield* h.fire(LINE_CHAT)).toBe("tour_question")
+      expect(h.line).toEqual([`read:read-l1`, `loading:${LINE_USER}:5`, "reply:rt-l1:9:00 在2號出口 😊"])
+      expect(h.sent).toHaveLength(0)
+    }),
+  )
+
+  it.effect("sends a push message when the reply token is too old or rejected", () =>
+    Effect.gen(function* () {
+      const late = makeHarness(reply({ category: "tour_question", reply: "late" }))
+      yield* late.receive(yield* lineText("l1", "hi"))
+      yield* TestClock.setTime(5 * MIN)
+      yield* late.fire(LINE_CHAT)
+      expect(late.line.at(-1)).toBe(`push:${LINE_USER}:late`)
+
+      const rejected = makeHarness(reply({ category: "tour_question", reply: "again" }))
+      rejected.rejectLineReplyTokens()
+      yield* rejected.receive(yield* lineText("l2", "hi"))
+      yield* TestClock.setTime(rejected.wakeUps[0] ?? 0)
+      yield* rejected.fire(LINE_CHAT)
+      expect(rejected.line.at(-1)).toBe(`push:${LINE_USER}:again`)
+    }),
+  )
+
+  it.effect("answers emergencies at once with the reply token", () =>
+    Effect.gen(function* () {
+      const h = makeHarness(reply({ category: "emergency", reply: "請馬上打119！" }))
+      expect(yield* h.receive(yield* lineText("e1", "我朋友昏倒了"))).toBe("emergency")
+      expect(h.line.at(-1)).toBe("reply:rt-e1:請馬上打119！")
+    }),
+  )
+
+  it.effect("has no reactions: text replies stay, reaction-only rounds stay silent", () =>
+    Effect.gen(function* () {
+      const photo = makeHarness(reply({ category: "chitchat", reply: "好美的照片！", reaction: "❤️" }))
+      yield* photo.receive(yield* lineText("p1", "看我們的照片"))
+      yield* TestClock.setTime(photo.wakeUps[0] ?? 0)
+      expect(yield* photo.fire(LINE_CHAT)).toBe("chitchat")
+      expect(photo.reacted).toHaveLength(0)
+      expect(photo.line.at(-1)).toBe("reply:rt-p1:好美的照片！")
+
+      const ok = makeHarness(reply({ category: "chitchat", reply: "ok", reaction: "👍" }))
+      yield* ok.receive(yield* lineText("k1", "好的，明天見"))
+      yield* TestClock.setTime(ok.wakeUps[0] ?? 0)
+      expect(yield* ok.fire(LINE_CHAT)).toBe("chitchat_silent")
+      expect(ok.line.filter((call) => call.startsWith("reply") || call.startsWith("push"))).toEqual([])
+    }),
+  )
+
+  it.effect("answers every LINE customer by default, even in WhatsApp allow_list mode, but respects ignore", () =>
+    Effect.gen(function* () {
+      const allowList = withContacts({ mode: "allow_list" })
+      const h = makeHarness(reply({ category: "tour_question", reply: "x" }), allowList)
+      expect(yield* h.receive(yield* lineText("l1", "hi"))).toBe("scheduled")
+
+      const ignored = makeHarness(reply({ category: "tour_question", reply: "x" }), {
+        ...allowList,
+        contacts: { ...allowList.contacts, ignore: [LINE_CHAT] },
+      })
+      expect(yield* ignored.receive(yield* lineText("l2", "hi"))).toBe("ignored_contact")
+      expect(ignored.line).toEqual([])
+    }),
+  )
+
+  it.effect("admin commands work for LINE chats", () =>
+    Effect.gen(function* () {
+      expect(parseContactCommand(`ignore line:${LINE_USER}`)).toEqual({
+        _tag: "Contact",
+        action: "ignore",
+        chat: LINE_CHAT,
+      })
+      const h = makeHarness(reply({ category: "tour_question", reply: "x" }), withContacts({ adminNumbers: ["+49 1"] }))
+      yield* h.command(LINE_CHAT, "ignore", "491")
+      expect(h.sent.at(-1)?.text).toBe(`${LINE_CHAT}: bot stays QUIET (marked ignored)`)
+      expect(yield* h.receive(yield* lineText("l1", "hi"))).toBe("ignored_contact")
+    }),
+  )
+})
+
 // ---------- Webhook signature ----------
 
 const sign = async (value: string): Promise<string> => {
@@ -555,6 +721,18 @@ describe("signature", () => {
       expect(yield* isValidSignature(secret, `${body} `, header)).toBe(false)
       expect(yield* isValidSignature(secret, body, "sha256=00")).toBe(false)
       expect(yield* isValidSignature(secret, body, undefined)).toBe(false)
+    }),
+  )
+
+  it.effect("accepts LINE's signature and rejects forgeries", () =>
+    Effect.gen(function* () {
+      const lineBody = '{"destination":"U0","events":[]}'
+      const header = createHmac("sha256", "linesecret").update(lineBody).digest("base64")
+      const lineSecret = Redacted.make("linesecret")
+      expect(yield* isValidLineSignature(lineSecret, lineBody, header)).toBe(true)
+      expect(yield* isValidLineSignature(lineSecret, `${lineBody} `, header)).toBe(false)
+      expect(yield* isValidLineSignature(secret, lineBody, header)).toBe(false)
+      expect(yield* isValidLineSignature(lineSecret, lineBody, undefined)).toBe(false)
     }),
   )
 })

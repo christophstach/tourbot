@@ -1,11 +1,10 @@
 import { and, desc, eq, lt, notInArray, sql } from "drizzle-orm"
 import type { BaseSQLiteDatabase } from "drizzle-orm/sqlite-core"
 import * as Effect from "effect/Effect"
-import * as Schema from "effect/Schema"
 import type { ChatState, PendingMessage, Turn } from "../domain/ChatState.ts"
 import { emptyChatState } from "../domain/ChatState.ts"
 import { StoreError } from "../domain/Errors.ts"
-import { MessageId, type WaId } from "../domain/WhatsApp.ts"
+import { asMessageId, type ChatId, channelOf } from "../domain/Chat.ts"
 import type { ChatStoreShape } from "../services/ChatStore.ts"
 import * as schema from "./schema.ts"
 
@@ -18,8 +17,6 @@ const REMEMBERED_MESSAGE_IDS = 30
 /** Meta retries for a few days at most; older processed IDs are deleted. */
 const PROCESSED_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 
-const asMessageId = Schema.decodeSync(MessageId)
-
 const toPendingMessage = (row: typeof schema.pendingMessages.$inferSelect): PendingMessage => {
   const item: PendingMessage = {
     id: asMessageId(row.messageId),
@@ -28,7 +25,12 @@ const toPendingMessage = (row: typeof schema.pendingMessages.$inferSelect): Pend
     category: row.category,
     reply: row.reply,
   }
-  return row.reaction === null ? item : Object.assign(item, { reaction: row.reaction })
+  return Object.assign(
+    item,
+    row.reaction === null ? {} : { reaction: row.reaction },
+    row.replyToken === null ? {} : { replyToken: row.replyToken },
+    row.readToken === null ? {} : { readToken: row.readToken },
+  )
 }
 
 const query = <A>(run: () => Promise<A>): Effect.Effect<A, StoreError> =>
@@ -40,29 +42,29 @@ const query = <A>(run: () => Promise<A>): Effect.Effect<A, StoreError> =>
  * (`newTurns`, `newMessageIds`), so history is appended, never rewritten.
  */
 export const makeDbChatStore = (db: Db, options: { readonly historyTurns: number }): ChatStoreShape => ({
-  get: (waId) =>
+  get: (chat) =>
     query(async (): Promise<ChatState> => {
-      const contact = await db.select().from(schema.contacts).where(eq(schema.contacts.waId, waId)).get()
+      const contact = await db.select().from(schema.contacts).where(eq(schema.contacts.chatId, chat)).get()
       if (contact === undefined) return emptyChatState
       const [recent, seen, pending] = await Promise.all([
         db
           .select({ role: schema.messages.role, text: schema.messages.text })
           .from(schema.messages)
-          .where(eq(schema.messages.waId, waId))
+          .where(eq(schema.messages.chatId, chat))
           .orderBy(desc(schema.messages.id))
           .limit(options.historyTurns)
           .all(),
         db
           .select({ id: schema.processedMessages.messageId })
           .from(schema.processedMessages)
-          .where(eq(schema.processedMessages.waId, waId))
+          .where(eq(schema.processedMessages.chatId, chat))
           .orderBy(desc(schema.processedMessages.createdAt))
           .limit(REMEMBERED_MESSAGE_IDS)
           .all(),
         db
           .select()
           .from(schema.pendingMessages)
-          .where(eq(schema.pendingMessages.waId, waId))
+          .where(eq(schema.pendingMessages.chatId, chat))
           .orderBy(schema.pendingMessages.receivedAt)
           .all(),
       ])
@@ -78,7 +80,7 @@ export const makeDbChatStore = (db: Db, options: { readonly historyTurns: number
       }
     }),
 
-  set: (waId: WaId, state: ChatState) =>
+  set: (chat: ChatId, state: ChatState) =>
     query(async () => {
       const row = {
         status: state.contact ?? "none",
@@ -88,27 +90,27 @@ export const makeDbChatStore = (db: Db, options: { readonly historyTurns: number
       }
       await db
         .insert(schema.contacts)
-        .values({ waId, ...row })
-        .onConflictDoUpdate({ target: schema.contacts.waId, set: row })
+        .values({ chatId: chat, channel: channelOf(chat), ...row })
+        .onConflictDoUpdate({ target: schema.contacts.chatId, set: row })
         .run()
 
       if (state.newTurns.length > 0) {
         await db
           .insert(schema.messages)
-          .values(state.newTurns.map((turn) => ({ waId, role: turn.role, text: turn.text })))
+          .values(state.newTurns.map((turn) => ({ chatId: chat, role: turn.role, text: turn.text })))
           .run()
       }
       if (state.newMessageIds.length > 0) {
         await db
           .insert(schema.processedMessages)
-          .values(state.newMessageIds.map((messageId) => ({ messageId, waId })))
+          .values(state.newMessageIds.map((messageId) => ({ messageId, chatId: chat })))
           .onConflictDoNothing()
           .run()
         await db
           .delete(schema.processedMessages)
           .where(
             and(
-              eq(schema.processedMessages.waId, waId),
+              eq(schema.processedMessages.chatId, chat),
               lt(schema.processedMessages.createdAt, sql`(unixepoch() * 1000 - ${PROCESSED_RETENTION_MS})`),
             ),
           )
@@ -121,8 +123,8 @@ export const makeDbChatStore = (db: Db, options: { readonly historyTurns: number
         .delete(schema.pendingMessages)
         .where(
           keep.length === 0
-            ? eq(schema.pendingMessages.waId, waId)
-            : and(eq(schema.pendingMessages.waId, waId), notInArray(schema.pendingMessages.messageId, keep)),
+            ? eq(schema.pendingMessages.chatId, chat)
+            : and(eq(schema.pendingMessages.chatId, chat), notInArray(schema.pendingMessages.messageId, keep)),
         )
         .run()
       if (state.pending.length > 0) {
@@ -131,12 +133,14 @@ export const makeDbChatStore = (db: Db, options: { readonly historyTurns: number
           .values(
             state.pending.map((item) => ({
               messageId: item.id,
-              waId,
+              chatId: chat,
               text: item.text,
               receivedAt: item.receivedAt,
               category: item.category,
               reply: item.reply,
               reaction: item.reaction ?? null,
+              replyToken: item.replyToken ?? null,
+              readToken: item.readToken ?? null,
             })),
           )
           .onConflictDoNothing()

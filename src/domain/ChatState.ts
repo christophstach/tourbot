@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema"
 import { Category } from "./Decision.ts"
-import { MessageId } from "./WhatsApp.ts"
+import { MessageId } from "./Chat.ts"
 
 /** One turn of recent conversation, so follow-up questions make sense. */
 export const Turn = Schema.Struct({
@@ -20,6 +20,10 @@ export const PendingMessage = Schema.Struct({
   category: Category,
   reply: Schema.String,
   reaction: Schema.optionalKey(Schema.String),
+  /** LINE only: free reply within about a minute. */
+  replyToken: Schema.optionalKey(Schema.String),
+  /** LINE only: marks the message as read. */
+  readToken: Schema.optionalKey(Schema.String),
 })
 export type PendingMessage = typeof PendingMessage.Type
 

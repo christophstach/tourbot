@@ -1,7 +1,8 @@
 import * as Data from "effect/Data"
 
-/** The WhatsApp Cloud API rejected a request or could not be reached. */
-export class WhatsAppError extends Data.TaggedError("WhatsAppError")<{
+/** A messaging API (WhatsApp Cloud API or LINE Messaging API) rejected a request or could not be reached. */
+export class MessengerError extends Data.TaggedError("MessengerError")<{
+  readonly channel: "whatsapp" | "line"
   readonly status: number | undefined
   readonly cause: unknown
 }> {}
@@ -12,7 +13,7 @@ export class AssistantError extends Data.TaggedError("AssistantError")<{
   readonly cause: unknown
 }> {}
 
-/** Reading or writing bot state (KV) failed. */
+/** Reading or writing bot state (D1 database) failed. */
 export class StoreError extends Data.TaggedError("StoreError")<{
   readonly cause: unknown
 }> {}

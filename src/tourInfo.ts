@@ -62,6 +62,14 @@ export interface Settings {
     readonly spreadMinutes: number
   }
   readonly typingIndicator: boolean
+  /** LINE replies differ: a reply within about a minute is free, a later one uses the monthly push quota. */
+  readonly line: {
+    /** Delays for LINE chats, used instead of `replyDelayMinutes`. Fractions are fine: 0.25 = 15 s. */
+    readonly replyDelayMinutes: Settings["replyDelayMinutes"]
+    readonly bundleGapMinutes: number
+    /** How long a LINE reply token is used; after that the reply is a push message. */
+    readonly replyTokenSeconds: number
+  }
   readonly contacts: {
     /**
      * "ignore_list": answer everyone except numbers on `ignore` (fine for a pure business number).
@@ -72,6 +80,11 @@ export interface Settings {
     readonly ignore: ReadonlyArray<string>
     /** Numbers the bot answers in allow_list mode. */
     readonly allow: ReadonlyArray<string>
+    /**
+     * LINE chats: "ignore_list" (default) answers everyone who writes to your LINE Official Account,
+     * because only customers have it. Entries in `ignore`/`allow` for LINE look like "line:U1234…".
+     */
+    readonly lineMode: "ignore_list" | "allow_list"
     /** Your other phone(s). Messages from these are commands (ignore / allow / reset / status), never answered by the AI. */
     readonly adminNumbers: ReadonlyArray<string>
   }
@@ -122,8 +135,23 @@ export const SETTINGS: Settings = {
     spreadMinutes: 30,
   },
 
-  /** Show "typing…" in WhatsApp for a few seconds before each reply. */
+  /** Show "typing…" (WhatsApp) or the loading animation (LINE) for a few seconds before each reply. */
   typingIndicator: true,
+
+  /**
+   * LINE: a reply sent within about a minute of the customer's message is free. Later replies
+   * (longer delays, quiet hours) are push messages, which count against your LINE Official
+   * Account's monthly free messages. So LINE answers faster by default: 12–27 seconds, plus up to 20 seconds of loading animation.
+   */
+  line: {
+    replyDelayMinutes: {
+      tour_question: { min: 0.2, max: 0.45 },
+      chitchat: { min: 0.2, max: 0.45 },
+      needs_guide: { min: 0.2, max: 0.45 },
+    },
+    bundleGapMinutes: 0.2,
+    replyTokenSeconds: 50,
+  },
 
   /**
    * Who the bot talks to. Important if it runs on your private number: friends and family
@@ -132,6 +160,7 @@ export const SETTINGS: Settings = {
    */
   contacts: {
     mode: "allow_list",
+    lineMode: "ignore_list",
     ignore: [],
     allow: [],
     adminNumbers: [],

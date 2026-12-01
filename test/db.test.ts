@@ -5,10 +5,10 @@ import * as Schema from "effect/Schema"
 import * as schema from "../src/db/schema.ts"
 import { makeDbChatStore } from "../src/db/store.ts"
 import { emptyChatState } from "../src/domain/ChatState.ts"
-import { MessageId, WaId } from "../src/domain/WhatsApp.ts"
+import { asChatId, MessageId } from "../src/domain/Chat.ts"
 import { makeTestDb } from "./db.ts"
 
-const waId = Schema.decodeSync(WaId)("886900")
+const waId = asChatId("886900")
 const messageId = Schema.decodeSync(MessageId)
 
 const item = (id: string) => ({
@@ -92,10 +92,10 @@ describe("database store", () => {
           .insert(schema.itineraryDays)
           .values({ tripId: trip.id, date: "2026-12-03", program: "Arrival in Tokyo" })
           .run()
-        await db.insert(schema.tripMembers).values({ tripId: trip.id, waId }).run()
+        await db.insert(schema.tripMembers).values({ tripId: trip.id, chatId: waId }).run()
       })
       const members = yield* Effect.promise(() =>
-        db.select().from(schema.tripMembers).where(eq(schema.tripMembers.waId, waId)).all(),
+        db.select().from(schema.tripMembers).where(eq(schema.tripMembers.chatId, waId)).all(),
       )
       expect(members).toHaveLength(1)
     }),

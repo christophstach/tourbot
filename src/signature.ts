@@ -12,9 +12,23 @@ const constantTimeEqual = (a: string, b: string): boolean => {
   return diff === 0
 }
 
+/** HMAC-SHA256 of the raw body with the secret, via WebCrypto (Cloudflare Workers and Node). */
+const hmacSha256 = async (secret: Redacted.Redacted, rawBody: string): Promise<ArrayBuffer> => {
+  const encoder = new TextEncoder()
+  const key = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(Redacted.value(secret)),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  )
+  return crypto.subtle.sign("HMAC", key, encoder.encode(rawBody))
+}
+
+const toBase64 = (buffer: ArrayBuffer): string => btoa(String.fromCharCode(...new Uint8Array(buffer)))
+
 /**
- * Verifies Meta's `X-Hub-Signature-256` header (HMAC-SHA256 of the raw body with the App Secret).
- * Uses WebCrypto, which is available both in Cloudflare Workers and in Node.
+ * Verifies Meta's `X-Hub-Signature-256` header (HMAC-SHA256 of the raw body with the App Secret, hex).
  * Any crypto failure counts as an invalid signature.
  */
 export const isValidSignature = (
@@ -24,16 +38,22 @@ export const isValidSignature = (
 ): Effect.Effect<boolean> => {
   if (header?.startsWith("sha256=") !== true) return Effect.succeed(false)
   const given = header.slice("sha256=".length)
-  const encoder = new TextEncoder()
-  return Effect.tryPromise(async () => {
-    const key = await crypto.subtle.importKey(
-      "raw",
-      encoder.encode(Redacted.value(appSecret)),
-      { name: "HMAC", hash: "SHA-256" },
-      false,
-      ["sign"],
-    )
-    const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(rawBody))
-    return constantTimeEqual(toHex(signature), given)
-  }).pipe(Effect.orElseSucceed(() => false))
+  return Effect.tryPromise(async () => constantTimeEqual(toHex(await hmacSha256(appSecret, rawBody)), given)).pipe(
+    Effect.orElseSucceed(() => false),
+  )
+}
+
+/**
+ * Verifies LINE's `x-line-signature` header (HMAC-SHA256 of the raw body with the channel secret, Base64).
+ * Any crypto failure counts as an invalid signature.
+ */
+export const isValidLineSignature = (
+  channelSecret: Redacted.Redacted,
+  rawBody: string,
+  header: string | undefined,
+): Effect.Effect<boolean> => {
+  if (header === undefined || header === "") return Effect.succeed(false)
+  return Effect.tryPromise(async () =>
+    constantTimeEqual(toBase64(await hmacSha256(channelSecret, rawBody)), header),
+  ).pipe(Effect.orElseSucceed(() => false))
 }
