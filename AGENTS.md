@@ -37,8 +37,8 @@ Meta webhook ──► worker.ts ──► ChatRoom (Durable Object, one per cus
   - `receiveGuideEcho`: sets `guideRepliedAt` and clears pending.
   - `receiveContactCommand` / `sendContactHelp`: admin commands (`ignore|allow|reset|status <number>`) mark a chat in its own state (`contact`), then confirm to the admin.
   - `webhookItems(payload, settings)`: splits a webhook into per-chat items; messages from `contacts.adminNumbers` become `ContactCommand`/`ContactHelp` items and never reach the AI.
-- `src/contacts.ts`: pure helpers: number normalization, command parsing, `botMayAnswer` (a command mark beats the lists; `ignore_list` vs `allow_list` mode).
   - `BotSettings` is a `Context.Reference` defaulting to `SETTINGS`; tests override it.
+- `src/contacts.ts`: pure helpers: number normalization, command parsing, `botMayAnswer` (a command mark beats the lists; `allow_list` (default) vs `ignore_list` mode).
 - `src/schedule.ts`: pure helpers for delays, quiet hours (IANA time zones via `Intl`), typing duration.
 - `src/tourInfo.ts`: the guide's tour data (`TOUR_INFO`, `GUIDE_NAME`) and all behaviour settings (`SETTINGS`). This is the main place the guide edits.
 - `src/services/`: Effect services, each a `Context.Service` with a `make…` constructor:

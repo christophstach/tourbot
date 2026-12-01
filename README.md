@@ -110,8 +110,8 @@ Von einem anderen Handy schreiben: eine Tourfrage, ein Foto, „Ich habe meine T
 
 So stellst du ein, wem er antwortet (`contacts` in `src/tourInfo.ts`):
 
-- `mode: "ignore_list"`: Er antwortet allen außer den Nummern in `ignore`. Trag dort Familie, Freunde und Kollegen ein.
-- `mode: "allow_list"`: Er antwortet **nur** Nummern in `allow`. Das ist sicherer für eine private Nummer, du musst aber jeden Kunden freischalten.
+- `mode: "allow_list"` (Standard): Er antwortet **nur** Nummern in `allow` oder per `allow`-Befehl freigeschalteten. Sicher für eine private Nummer, du musst aber jeden Kunden freischalten.
+- `mode: "ignore_list"`: Er antwortet allen außer den Nummern in `ignore`. Passt für eine reine Business-Nummer.
 - `adminNumbers`: deine Zweitnummer (oder die eines Vertrauten). Von dort schickst du Befehle an deine Business-Nummer, die sofort wirken, ohne neues Deployment:
   - `ignore +49 151 2345678`: Bot antwortet dieser Nummer nie
   - `allow +49 151 2345678`: Bot antwortet dieser Nummer

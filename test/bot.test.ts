@@ -30,7 +30,11 @@ const MIN = 60_000
 const waId = Schema.decodeSync(WaId)
 
 /** Default settings for tests: no quiet hours, so the clock (which starts at 0) doesn't matter. */
-const testSettings: Settings = { ...SETTINGS, quietHours: { ...SETTINGS.quietHours, enabled: false } }
+const testSettings: Settings = {
+  ...SETTINGS,
+  quietHours: { ...SETTINGS.quietHours, enabled: false },
+  contacts: { ...SETTINGS.contacts, mode: "ignore_list" },
+}
 
 const makeHarness = (
   decide: (message: string) => Effect.Effect<Decision, AssistantError>,

@@ -131,7 +131,7 @@ export const SETTINGS: Settings = {
    * ("ignore +49…", "allow +49…") work at once.
    */
   contacts: {
-    mode: "ignore_list",
+    mode: "allow_list",
     ignore: [],
     allow: [],
     adminNumbers: [],
